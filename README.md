@@ -24,4 +24,4 @@ A009 기존 분석 파일 업데이트는 `analytics-script/A009-UPDATE.md`, 신
 
 clasp 사용 시 `.clasp.example.json`을 참고해 로컬 `.clasp.json`을 만들고, 대상 프로젝트에 맞춰 `scriptId`와 `rootDir`을 설정합니다. 연결 파일과 인증 정보는 커밋하지 않습니다. 브랜치 전환이나 GitHub 업로드만으로 Apps Script에 자동 배포되지는 않습니다.
 
-일회용 **11월 보고**의 최신 변경과 실행법은 [NOVEMBER-REPORT.md](analytics-script/NOVEMBER-REPORT.md)를 확인하세요. 보고서 파일만 교체한 뒤 `buildNovemberReport`를 별도로 실행합니다.
+일회용 **11월 보고**의 최신 변경과 실행법은 [NOVEMBER-REPORT.md](analytics-script/NOVEMBER-REPORT.md)를 확인하세요. 보고서 파일만 교체한 뒤 `buildNovemberReport`를 별도로 실행합니다. 최신 기준일은 11/27이며, 기존 저생산성 집단의 개선·편차와 역할별 인원·노드 확장 용량을 표시합니다.

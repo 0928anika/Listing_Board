@@ -1,3 +1,7 @@
+11월 보고 최신: 11/27까지, 저생산성 고정집단·CV 편차, 역할별 인원 및 노드 확장.
+크롤링 4명/2d, 리스팅 7명/6.5d, 2주 목표(10근무일).
+LeadershipReport.gs만 교체 후 buildNovemberReport 실행. 상세: NOVEMBER-REPORT.md.
+
 일반 분석 최신 A009: Code.gs + Layout.gs 교체 후 refreshListingAnalytics 실행.
 2P·3P 분리 / 크롤링+리스팅 전체 효율 / 잔량 및 요청당 필요 d / 작업자 순위 탭.
 투입 계획 설정은 필요 없습니다. 상세: A009-UPDATE.md.

@@ -1,3 +1,6 @@
+11월 보고 최신: 상·하위 집단은 Silver만 제외하고 Oberon 등 크롤링 겸직자 포함. 개선 사례에서만 크롤링 담당자 제외.
+3번 속도 표본도 Silver만 명시 제외하고 5기록일 기준 적용. 현재 노드의 필요 d와 확장 시 추가 d를 구분. LeadershipReport.gs 교체 후 buildNovemberReport 실행.
+
 11월 보고 최신: 노드당 평균 유입 VI ÷ 역할별 VI/d로 필요 d 계산. 현재 크롤링 2d·리스팅 6.5d로 수용 가능한 노드 수를 추정하고 +1개당 추가 d 표시. 미확정 숨김 조건 제거.
 7명 비교 시 중앙값 작업자를 하위에 포함해 하위 4명·상위 3명. LeadershipReport.gs 교체 후 buildNovemberReport 실행.
 

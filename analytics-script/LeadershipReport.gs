@@ -197,7 +197,7 @@ function crhRender_(ss,r){
   if(!sheet){const old=ss.getSheetByName('Crawler Hub 리더 보고');if(old&&old.getRange('A1').getValue()==='CRAWLER HUB | IMPACT REVIEW'){old.setName(name);sheet=old;}}
   if(sheet&&!['CRAWLER HUB | IMPACT REVIEW','11월 보고 | CRAWLER HUB','11월 운영 현황'].includes(sheet.getRange('A1').getValue()))throw Error('동일 이름의 기존 탭이 있습니다. 이름을 바꿔 보존한 뒤 다시 실행하세요.');
   if(!sheet)sheet=ss.insertSheet(name);
-  const height=100;if(sheet.getMaxRows()<height)sheet.insertRowsAfter(sheet.getMaxRows(),height-sheet.getMaxRows());if(sheet.getMaxColumns()<12)sheet.insertColumnsAfter(sheet.getMaxColumns(),12-sheet.getMaxColumns());
+  const height=110;if(sheet.getMaxRows()<height)sheet.insertRowsAfter(sheet.getMaxRows(),height-sheet.getMaxRows());if(sheet.getMaxColumns()<12)sheet.insertColumnsAfter(sheet.getMaxColumns(),12-sheet.getMaxColumns());
   sheet.getRange(1,1,sheet.getMaxRows(),sheet.getMaxColumns()).getMergedRanges().forEach(x=>x.breakApart());sheet.clear();sheet.getRange(1,1,height,12).setBackground('#f4f7fb').setFontFamily('Arial').setFontSize(9).setFontColor('#23324b').setVerticalAlignment('middle');sheet.setColumnWidths(1,12,94);sheet.setRowHeights(1,height,19);sheet.setHiddenGridlines(true);sheet.setFrozenRows(0);sheet.setTabColor('#276b73');
   const grid=Array.from({length:height},()=>Array(12).fill('')),merges=[];sheet.getRange(1,1,height,12).setNumberFormat('@');
   function text(row,col,width,value,bg,color,size){const cell=sheet.getRange(row,col,1,width);if(width>1)merges.push([row,col,1,width]);grid[row-1][col-1]=laReportValue_(String(value),'');cell.setWrap(true);if(bg)cell.setBackground(bg);if(color)cell.setFontColor(color);if(size)cell.setFontSize(size);return cell;}
@@ -239,40 +239,50 @@ function crhRender_(ss,r){
   text(50,1,12,'현재 대기와 정상 유입을 나누어 확인','#15364a','#ffffff',11).setFontWeight('bold');
   text(51,1,12,'크롤링 대기 '+f(sp.pendingVI,'integer')+' VI / 크롤링 완료·미리스팅 '+f(sp.readyVI,'integer')+' VI / 홀드 잔량 '+f(sp.heldVI,'integer')+' VI','#eaf0f5');
   text(52,1,12,'정상 유입 가정: 10월 관측 '+sp.octNodeCount+'노드 평균 '+f(sp.octPerNodeVI)+' VI/노드/근무일 vs 현재 '+f(sp.forecastPerNodeVI)+' → '+f(sp.normalDemandMultiplier,'ratio')+' 물량 (더 큰 쪽 사용)',null,'#607087',9);sheet.setRowHeight(52,30);
-  text(54,1,12,'공급 대기=크롤링 진행 중 리스팅 일감이 없는 근무시간 비율. 손실 d=비율×6.5d×예측 평일수. 정상화는 기존 잔량 해소 후 유입 기준이며 실측 대기시간은 아님.',null,'#607087',8);sheet.setRowHeight(54,26);
+  text(54,1,12,'하단 공급 표는 평균 유입·역할별 속도로 일감 부족과 크롤링 능력 부족을 분리. 요청 리드타임 시뮬레이션의 대기 비율을 실제 유휴시간으로 사용하지 않음.',null,'#607087',8);sheet.setRowHeight(54,26);
   text(55,1,12,'오른쪽 평균은 정확한 미래 실측값이 아닌 예상값. 현재 스냅샷 잔량·평균 요청 크기·관측 VI/d와 균등 유입을 가정. 미확정 물량은 평균으로 추정.',null,'#607087',8);sheet.setRowHeight(55,26);
   text(56,1,12,current?'현재 노드 예측 전반 평균 '+leadText(current.firstHalfDays)+' → 후반 평균 '+leadText(current.lastHalfDays)+' / 월말 이후 요청도 모두 완료될 때까지 추적':'예측 입력 표본 확인 필요',null,'#607087',9);
-  section(57,'크롤링 공급 비교 — 현재 인원으로 공급 대기가 줄어드는가?');
-  const r17=lm.rows.find(v=>v.nodes===17),wd=lm.forecastWorkdays,rateText=v=>v===null||v===undefined?'—':f(v,'integer'),pct=v=>v===null||v===undefined?'—':f(v,'percent');
-  [['비교 지표',1],['현재 물량 · 12노드',4],['정상화 · 12노드',7],['정상화 · 17노드',10]].forEach(([v,col])=>text(58,col,3,v,'#dce9ed',null,10));sheet.setRowHeight(58,32);
-  const supplyRows=[
-    ['유입 VI / 근무일',sp.forecastPerNodeVI*12,sp.normalPerNodeVI*12,sp.normalPerNodeVI*17,'vi'],
-    ['2d 크롤링 공급 VI / 근무일',sp.crawlCapacity,sp.crawlCapacity,sp.crawlCapacity,'vi'],
-    ['6.5d 리스팅 처리량 / 근무일',sp.listingCapacity,sp.listingCapacity,sp.listingCapacity,'vi'],
-    ['크롤링 공급 ÷ 리스팅 가능량',sp.feedCoverage,sp.feedCoverage,sp.feedCoverage,'pct'],
-    ['크롤링 공급 대기 비율',current?.listingFeedWaitRatio,current?.normalisedFeedWaitRatio,r17?.normalisedFeedWaitRatio,'pct'],
-    ['공급 대기로 쓰지 못한 d / 4주',current?current.listingFeedWaitRatio*p.currentL*wd:null,current?current.normalisedFeedWaitRatio*p.currentL*wd:null,r17?r17.normalisedFeedWaitRatio*p.currentL*wd:null,'d'],
-    ['일감 자체가 없어 리스팅 대기',current?.listingNoWorkRatio,current?.normalisedNoWorkRatio,r17?.normalisedNoWorkRatio,'pct'],
-    ['현재 인원 예상 평균 리드타임',current?.predictedDays,current?.normalisedDays,r17?.normalisedDays,'lead'],
-    ['3일 목표 권장 크롤링 d / 일',current?.crawlD,current?.normalisedCrawlD,r17?.normalisedCrawlD,'d'],
-    ['3일 목표 권장 리스팅 d / 일',current?.listingD,current?.normalisedListingD,r17?.normalisedListingD,'d'],
-    ['권장 배정 시 공급 대기',current?.currentRecommendedFeedWaitRatio,current?.recommendedFeedWaitRatio,r17?.recommendedFeedWaitRatio,'pct'],
-    ['권장 배정 시 평균 리드타임',current?.achievedDays,current?.normalisedAchievedDays,r17?.normalisedAchievedDays,'lead']
+  section(57,'최근 5근무일 공급 실적 — 실제 완료 물량이 소진을 따라갔는가?');
+  const balance=p.supplyBalance||crhSupplyBalance_(p),num=v=>Number.isFinite(v)?f(v,'integer'):'—',dnum=v=>Number.isFinite(v)?f(v,'days')+'d':'—';
+  [['확인 항목',1,4],['최근 5일 평균',5,3],['해석',8,5]].forEach(([v,col,w])=>text(58,col,w,v,'#dce9ed',null,10));
+  const empirical=[
+    ['크롤링 완료 VI / 근무일',num(balance.recentCrawlVI),'요청 전체 VI를 마지막 크롤링 기록일에 귀속'],
+    ['C 리스팅 소진 VI / 근무일',num(balance.recentListingVI),'실제로 리스팅한 크롤링 완료 타겟의 VI'],
+    ['완료 − 소진 VI / 근무일',num(balance.recentNetVI),balance.recentNetVI<0?'소진이 더 빠름: 완료 물량 보충 부족':'완료 물량이 소진 이상 (일별 배정 가능성은 별도)'],
+    ['크롤링 세션 기록 d / 근무일',dnum(balance.recordedCrawlD),'계획 '+dnum(p.currentC)+'와 비교 · 전담시간 실측 아님'],
+    ['현재 크롤링 대기 / 완료 잔량',num(balance.pendingVI)+' / '+num(balance.readyVI)+' VI','완료 재고 = 리스팅 '+dnum(balance.readyDays)+'근무일분']
   ];
-  // Use each scenario's actual recommended allocation, including any within-team transfer.
-  if(current){supplyRows[8][2]=current.crawlD;supplyRows[9][2]=current.listingD;}
-  if(r17){supplyRows[8][3]=r17.crawlD;supplyRows[9][3]=r17.listingD;}
-  supplyRows.forEach(([label,...values],i)=>{const row=59+i,style=values.pop(),color=i%2?'#ffffff':'#eaf0f5';text(row,1,3,label,color,null,9);values.forEach((v,j)=>text(row,4+j*3,3,style==='pct'?pct(v):style==='d'?dayText(v):style==='lead'?leadText(v):rateText(v),color,null,11));sheet.setRowHeight(row,28);});
-  text(71,1,3,'현재 인원 공급 대기 판단','#dce9ed',null,9);
-  [current?.listingFeedWaitRatio,current?.normalisedFeedWaitRatio,r17?.normalisedFeedWaitRatio].forEach((v,j)=>text(71,4+j*3,3,v===null||v===undefined?'계산 표본 부족':v>1e-8?'공급 대기 남음':'모형상 공급 대기 없음',v>1e-8?'#fff0dc':'#e2f0e9',null,10));sheet.setRowHeight(71,30);
-  section(72,'04  주간 리스팅 작업 요청 기준 — 크롤링 비중·처리 VI·VI/d');
+  empirical.forEach(([label,value,note],i)=>{const row=59+i,color=i%2?'#ffffff':'#eaf0f5';text(row,1,4,label,color,null,9);text(row,5,3,value,color,null,11);text(row,8,5,note,color,null,9);sheet.setRowHeight(row,28);});
+  text(64,1,12,'크롤링 집계 '+sp.recentFrom+'~'+sp.recentTo+' · 완료 귀속 중 Started At 추정 '+balance.recentFallback+'건. 세션 날짜는 정확한 제출시각이 아니므로 공급 시차를 완전히 복원하지 못함.',null,'#607087',8);sheet.setRowHeight(64,28);
+  text(65,1,12,balance.recentNetVI<0?(balance.pendingVI>0?'현재는 소진 > 완료 + 크롤링 대기 있음: 최근 공급 부족. 아래 2d 처리능력과 실제 세션 d를 대조해 투입·제출 시차 확인.':'현재는 소진 > 완료 + 크롤링 대기 없음: 일감 유입 부족 징후. 크롤링 담당 증원만으로 일감이 늘지는 않음.'):'최근 완료량은 소진 이상. 작업자 대기가 있으면 날짜별 제출·배정 가능한 재고를 확인.',null,'#33586a',9);sheet.setRowHeight(65,32);
+  section(66,'노드 확장 후 공급·소진 균형 — 일감 부족과 크롤링 부족을 분리');
+  const comparisons=balance.valid?[balance.rows[0],balance.rows[1],balance.rows[5]]:[];
+  [['비교 지표',1],['현재 '+lm.currentNodes+'노드',4],['확장 '+(lm.currentNodes+1)+'노드',7],['확장 '+(lm.currentNodes+5)+'노드',10]].forEach(([v,col])=>text(67,col,3,v,'#dce9ed',null,10));
+  const metrics=[
+    ['평균 유입 VI / 근무일','incoming','vi'],
+    ['2d 크롤링 처리능력 VI / 근무일','crawlCapacity','vi'],
+    ['6.5d 리스팅 처리능력 VI / 근무일','listingCapacity','vi'],
+    ['양 공정이 함께 처리 가능 VI / 근무일','throughput','vi'],
+    ['유입 부족으로 남는 리스팅 d / 일','demandIdleD','d'],
+    ['크롤링 능력 부족으로 남는 리스팅 d / 일','crawlIdleD','d'],
+    ['처리 못하고 쌓이는 VI / 근무일','backlogGrowthVI','vi'],
+    ['유입을 모두 크롤링하는 데 필요한 d / 일','crawlDForIncoming','d'],
+    ['유입을 모두 리스팅하는 데 필요한 d / 일','listingDForIncoming','d'],
+    ['보수 속도 적용 시 크롤링 부족 VI / 일','slowCrawlGapVI','vi']
+  ];
+  metrics.forEach(([label,key,style],i)=>{const row=68+i,color=i%2?'#ffffff':'#eaf0f5';text(row,1,3,label,color,null,9);for(let j=0;j<3;j++){const v=comparisons[j]?.[key];text(row,4+j*3,3,style==='d'?dnum(v):num(v),color,null,11);}sheet.setRowHeight(row,32);});
+  text(78,1,3,'평균 물량 기준 판정','#dce9ed',null,9);
+  comparisons.forEach((v,j)=>text(78,4+j*3,3,v.crawlGapVI>1e-6?'크롤링 능력 부족':v.demandGapVI>1e-6?'일감 유입 부족':v.backlogGrowthVI>1e-6?'리스팅 능력 부족':'공급·소진 균형',v.crawlGapVI>1e-6?'#fff0dc':'#e2f0e9',null,10));sheet.setRowHeight(78,30);
+  text(79,1,12,balance.valid?'리스팅 6.5d를 채울 물량: 약 '+f(balance.fullListingNodes,'days')+'노드부터 / 그 물량을 크롤링하는 데 '+dnum(balance.crawlDForFullListing)+' 필요 (현재 '+dnum(p.currentC)+') / 크롤링만의 평균 유입 한계 약 '+f(balance.crawlLimitNodes,'days')+'노드':'생산성·노드 유입 표본 확인 필요',null,'#15364a',10);sheet.setRowHeight(79,32);
+  text(80,1,12,'공식: 함께 처리량=min(유입, 크롤링, 리스팅). 미래 전량 크롤링·현재 노드당 유입 유지 가정. 보수 속도=min(선택 실적, 11월 실적). 평균 균형이며 무대기 보장·대기시간 추정이 아님.',null,'#607087',8);sheet.setRowHeight(80,30);
+  section(81,'04  주간 리스팅 작업 요청 기준 — 크롤링 비중·처리 VI·VI/d');
   const headers=[['주차 · 월요일~일요일',1,4],['작업 요청',5,1],['그중 크롤링',6,1],['요청 비중',7,1],['주간 처리 VI',8,2],['d',10,1],['VI/d',11,2]];
-  headers.forEach(([label,col,width])=>text(73,col,width,label,'#dce9ed',null,8));
+  headers.forEach(([label,col,width])=>text(82,col,width,label,'#dce9ed',null,8));
   const weeks=r.november.weeks,df=(v,style)=>v===null?'—':f(v,style);
-  weeks.forEach((w,i)=>{const row=74+i,label=w.number===0?'전월 연결주 (11/1만)':('W'+w.number+' · '+w.start.slice(5).replace('-','/')+'~'+w.end.slice(5).replace('-','/')+(w.partial?' ('+w.through.slice(5).replace('-','/')+'까지)':''));
+  weeks.forEach((w,i)=>{const row=83+i,label=w.number===0?'전월 연결주 (11/1만)':('W'+w.number+' · '+w.start.slice(5).replace('-','/')+'~'+w.end.slice(5).replace('-','/')+(w.partial?' ('+w.through.slice(5).replace('-','/')+'까지)':''));
     text(row,1,4,label,i%2?'#ffffff':'#eaf0f5',null,9);[[w.requests,5,1,'integer'],[w.crawlRequests,6,1,'integer'],[w.requestShare,7,1,'percent'],[w.vi,8,2,'integer'],[w.d,10,1,'days'],[w.rate,11,2,'']].forEach(([v,col,width,style])=>text(row,col,width,df(v,style),i%2?'#ffffff':'#eaf0f5'));sheet.setRowHeight(row,26);
   });
-  const end=75+weeks.length,n=r.november;
+  const end=84+weeks.length,n=r.november;
   text(end,1,12,n.first&&n.last?'W1→W'+n.last.number+': 요청 크롤링 비중 '+(n.shareChange===null?'—':(n.shareChange*100).toFixed(1)+'%p')+' / VI/d '+df(n.growth,'ratio'):'11월 W1은 11/2부터 집계',null,'#15364a',11).setFontWeight('bold');sheet.setRowHeight(end,26);
   const notes=[
     '9월 '+(r.september.start||'없음')+'부터 ('+r.september.method+'). C/N은 같은 날 혼합일 제외. 전체 C/N은 양쪽 2일 기준 통과 인원 전체의 각각 VI 합계÷각각 d 합계. 개인별 평균·중앙값이 아님.',
@@ -324,7 +334,7 @@ function crhCapacity_(parsed,c,o,summary,equity){
   const scenarios=Array.from(new Set([rows.length,rows.length+1,...(extra!==null?[rows.length+extra,rows.length+extra+1]:[]),rows.length+3,rows.length+5])).slice(0,4).map(nodeStaffing),nodeSteps=Array.from({length:6},(_,i)=>nodeStaffing(rows.length+i)),boundary=extra!==null&&spareC>=0&&spareL>=0?[nodeStaffing(rows.length+extra),nodeStaffing(rows.length+extra+1)]:[];
   const expansionSteps=limit!==null?Array.from({length:6},(_,i)=>nodeStaffing(limit+i)):nodeSteps;
   const result={crawlNodeLimit:cCapacity,listingNodeLimit:lCapacity,listingHandledVI:all.vi,listingRequestIds:Array.from(all.requests),listingWorkers:Array.from(eligibleListers),incomingVI:volume,target,share,u,workdays,expansionSteps,minListingDays,eligibleListerCount:eligibleListers.size,excludedListerCount:listingDates.size-eligibleListers.size,crawlerHeadcount:o.crawlerHeadcount||null,listerHeadcount:o.listerHeadcount||null,crawlerPerson,listerPerson,hardLimit,average,rates:{crawl:cr,listing:lr,manual:nr},nodeSteps,boundary,rows,totalRequests,nodeDays,perNodeRequests,perNodeVI,cPer,lPer,currentC,currentL,inferredC:o.currentCrawlers===null||o.currentCrawlers===undefined,inferredL:o.currentListers===null||o.currentListers===undefined,limit,extra,overloaded:spareC!==null&&spareL!==null&&(spareC<0||spareL<0),actualC,actualL,batches,scenarios,excludedIncoming:Object.values(parsed.requests).filter(r=>{const d=laDay_(r.start);return !d||d>o.asOf;}).length};
-  result.observedLead=crhObservedLead_(parsed,result,o);result.supply=crhSupply_(parsed,result,c,o);result.leadTime=crhFlowLead_(parsed,result,o);return result;
+  result.observedLead=crhObservedLead_(parsed,result,o);result.supply=crhSupply_(parsed,result,c,o);result.leadTime=crhFlowLead_(parsed,result,o);result.supplyBalance=crhSupplyBalance_(result);return result;
 }
 // Observed completed-request lead times. Never used to inflate forecast service rates.
 function crhObservedLead_(parsed,p,o){
@@ -465,6 +475,19 @@ function crhSupply_(parsed,p,c,o){
   Object.values(parsed.requests).forEach(r=>{const day=laDay_(r.start);if(!day||day<'2026-10-01'||day>'2026-10-31'||!r.node||r.node==='미지정'||r.type==='2P Lite 전환'||['DROP','CANCELLED','CANCELED'].includes(String(r.status||'').toUpperCase()))return;octNodes.add(r.node.trim().toLowerCase());octCount++;if(laNumber_(r.total)&&r.total>0)octVI+=r.total;else if(p.average>0){octVI+=p.average;octEstimated++;}});
   const octPerNodeVI=octNodes.size&&octVI>0?octVI/octNodes.size/crhWeekdays_('2026-10-01','2026-10-31'):null;
   return {octPerNodeVI,octNodeCount:octNodes.size,octCount,octEstimated,snapshot,start,recentFrom:dates[0],recentTo:dates[4],recentVI,recentListingVI,recentRequests,recentFallback,recentD,recentRecordedD,recentRate,crawlRate,monthlyCrawlRate:monthlyRate,monthlyVI,monthlyD,rateSource:credibleRecent?'최근 5근무일 실적':'11월 실적 (최근 표본 부족/귀속 추정)',listingRate,manualRate,manualRateFallback:!(p.rates.manual>0),pending,ready,pendingVI,readyVI,manualVI,heldVI,estimatedTotal,estimatedDone,invalid,operationalNodes,observedNodeLabels:p.rows.length,perNodeVI,forecastPerNodeVI,crawlCapacity,listingCapacity,readyDays,feedCoverage:listingCapacity>0&&crawlCapacity!==null?crawlCapacity/listingCapacity:null,stress,normal12:normal(12),normal17:normal(17)};
+}
+// Flow balance, not a request-delay simulation. All future targets must be crawled.
+function crhSupplyBalance_(p){
+  const s=p.supply,positive=v=>Number.isFinite(v)&&v>0;
+  const base={valid:false,rows:[],recentCrawlVI:s.recentVI/5,recentListingVI:s.recentListingVI/5,recentNetVI:(s.recentVI-s.recentListingVI)/5,recordedCrawlD:s.recentRecordedD/5,readyVI:s.readyVI,pendingVI:s.pendingVI,readyDays:s.readyDays,recentFallback:s.recentFallback};
+  if(p.share!==1||!positive(s.forecastPerNodeVI)||!positive(s.crawlRate)||!positive(s.listingRate)||!positive(p.currentC)||!positive(p.currentL))return base;
+  const c=p.currentC*s.crawlRate,l=p.currentL*s.listingRate;
+  const slowC=positive(s.monthlyCrawlRate)?Math.min(s.crawlRate,s.monthlyCrawlRate):s.crawlRate;
+  const rows=Array.from({length:6},(_,i)=>{
+    const nodes=s.operationalNodes+i,incoming=nodes*s.forecastPerNodeVI,throughput=Math.min(incoming,c,l),demandGap=Math.max(0,l-incoming),crawlGap=Math.max(0,Math.min(incoming,l)-c);
+    return {nodes,incoming,crawlCapacity:c,listingCapacity:l,throughput,demandGapVI:demandGap,crawlGapVI:crawlGap,demandIdleD:demandGap/s.listingRate,crawlIdleD:crawlGap/s.listingRate,backlogGrowthVI:Math.max(0,incoming-throughput),crawlDForIncoming:incoming/s.crawlRate,listingDForIncoming:incoming/s.listingRate,crawlDForFullListing:l/s.crawlRate,crawlMarginVI:c-Math.min(incoming,l),slowCrawlCapacity:p.currentC*slowC,slowCrawlGapVI:Math.max(0,Math.min(incoming,l)-p.currentC*slowC),slowCrawlDForIncoming:incoming/slowC};
+  });
+  return {...base,valid:true,rows,crawlRate:s.crawlRate,listingRate:s.listingRate,slowCrawlRate:slowC,crawlCapacity:c,listingCapacity:l,crawlDForFullListing:l/s.crawlRate,fullListingNodes:l/s.forecastPerNodeVI,crawlLimitNodes:c/s.forecastPerNodeVI,observedSupplyCoverage:s.recentListingVI>0?s.recentVI/s.recentListingVI:null,rateSource:s.rateSource};
 }
 // Add workdays to fractional calendar-day time; weekends have zero capacity.
 function crhAdvanceWork_(time,work,startWeekday){

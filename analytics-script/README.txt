@@ -1,3 +1,6 @@
+11월 보고 최신: 크롤링 공급 검토를 현재 12노드·정상화 12노드·정상화 17노드 비교표로 변경. 공급 대기 비율·미사용 리스팅 d·권장 배정 후 대기와 리드타임 표시. 정상화 물량의 필요 d 하한 수정.
+LeadershipReport.gs 교체 후 buildNovemberReport 실행. 2번 유지.
+
 11월 보고 최신: 2번 유지. 3번은 홀드 제외 3달력일 목표, 현재 잔량과 향후 4주 유입 요청의 완료 평균을 수치로 예측.
 크롤링 공급·소진·정상 유입·17노드 확장 검토와 기존 8.5d 내 역할 재배정 반영. LeadershipReport.gs 교체 후 buildNovemberReport 실행. 상세: NOVEMBER-REPORT.md
 

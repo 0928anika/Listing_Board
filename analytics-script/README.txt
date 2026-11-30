@@ -1,3 +1,6 @@
+11월 보고 최신: 2번 유지. 3번 오른쪽에 현재 2d·6.5d로 주간 물량을 처리할 예상 근무일 추가, 5일 초과 시 1주 초과 표시. 요청별 평균 리드타임과 구분.
+LeadershipReport.gs 교체 후 buildNovemberReport 실행.
+
 11월 보고 최신: 상·하위 집단은 Silver만 제외하고 Oberon 등 크롤링 겸직자 포함. 개선 사례에서만 크롤링 담당자 제외.
 3번 속도 표본도 Silver만 명시 제외하고 5기록일 기준 적용. 현재 노드의 필요 d와 확장 시 추가 d를 구분. LeadershipReport.gs 교체 후 buildNovemberReport 실행.
 

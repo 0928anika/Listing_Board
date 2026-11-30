@@ -4,7 +4,8 @@ const CRAWLER_HUB_REPORT_OPTIONS={
   minRecordedDays:2,
   septemberStart:'AUTO',
   excludedExampleWorkers:['Oberon','Igoon'],
-  targetWorkdays:10,
+  targetWorkdays:5,
+  minCapacityListingDays:5,
   currentCrawlers:2,
   crawlerHeadcount:4,
   currentListers:6.5,
@@ -201,7 +202,7 @@ function crhRender_(ss,r){
   function monthRow(row,label,fn,style,bold){text(row,1,6,label);months.forEach((m,j)=>text(row,7+j*2,2,value(fn(m),style),j===2?'#e2f0e9':row%2?'#ffffff':'#eaf0f5').setHorizontalAlignment('right').setFontWeight(bold?'bold':'normal'));}
   text(1,1,12,'11월 보고 | CRAWLER HUB','#15364a','#ffffff',22).setFontWeight('bold');sheet.setRowHeight(1,38);
   text(2,1,12,sep+' · 10월 전체 · 11월 기준일 '+r.asOf+' | 내부 3P | d=CONFIG 근무비율 보정 근무일',null,'#607087',9);
-  const cards=[['11월 리스팅 VI',f(nov.vi,'integer'),'완료 물량'],['10월 대비 VI/d',f(r.growth,'ratio'),change(r.growth)],['동일 작업자 편차(CV) 변화',r.equity.cvReduction===null?'표본 없음':(r.equity.cvReduction>=0?'감소 ':'증가 ')+f(Math.abs(r.equity.cvReduction),'percent'),r.equity.count+'명 고정 비교'],['기존 저생산성 집단 변화',f(r.equity.lowGrowth,'ratio'),r.equity.improved+'/'+r.equity.lowerCount+'명 개선']];
+  const cards=[['11월 리스팅 VI',f(nov.vi,'integer'),'완료 물량'],['10월 대비 VI/d',f(r.growth,'ratio'),change(r.growth)],['상위·하위 생산성 격차',r.equity.groupGapReduction===null?'비교 불가':(r.equity.groupGapReduction>=0?'감소 ':'증가 ')+f(Math.abs(r.equity.groupGapReduction),'percent'),r.equity.count+'명 고정 비교'],['기존 저생산성 집단 변화',f(r.equity.lowGrowth,'ratio'),r.equity.improved+'/'+r.equity.lowerCount+'명 개선']];
   cards.forEach((card,i)=>{const col=1+i*3;text(4,col,3,card[0],'#dce9ed','#33586a',9);text(5,col,3,card[1],'#ffffff','#15364a',24).setFontWeight('bold');text(6,col,3,card[2],'#ffffff','#38726c',9);});sheet.setRowHeight(5,37);
   section(8,'01  월별 물량·생산성·투입 d');monthHeader(9,'지표');
   const matrix=[['리스팅 VI',m=>r.summary[m].vi,'integer'],['리스팅 VI/d',m=>r.summary[m].listingRate,''],['크롤링+리스팅 통합 VI/d',m=>r.summary[m].totalRate,''],['크롤링 VI',m=>r.summary[m].prepared,'integer'],['크롤링 비중 (리스팅 VI 기준)',m=>r.summary[m].share,'percent'],['전체 비교대상 C/N 배수',m=>r.examples[m].totalRatio,'ratio'],['작업한 요청 수',m=>r.summary[m].requests,'integer'],['크롤링+리스팅 총 d',m=>r.summary[m].totalD,'days'],['크롤링 VI/d',m=>r.summary[m].crawlRate,''],['크롤링 비중 (작업 요청 건수)',m=>r.summary[m].requestShare,'percent']];
@@ -210,30 +211,29 @@ function crhRender_(ss,r){
   section(20,'02  기존 저생산성 작업자의 변화와 작업자 간 격차');
   text(21,1,12,'10월·11월 각각 '+e.minDays+'기록일 이상 동일 '+e.count+'명 / 크롤링 담당자 제외 / 10월 VI/d 중앙값 이하 '+e.lowerCount+'명을 사전 고정','#dce9ed',null,9);
   [['지표',1,4],['10월',5,2],['11월 1~'+r.asOf.slice(8,10)+'일',7,2],['변화',9,4]].forEach(([v,c,w])=>text(22,c,w,v,'#e7edf3'));
-  const equityRows=[['기존 저생산성 집단 VI/d',e.lowOct,e.lowNov,e.lowGrowth===null?'표본 없음':f(e.lowGrowth,'ratio'),''],['동일 집단 생산성 편차 (CV)',e.before.cv,e.after.cv,e.cvReduction===null?'표본 없음':(e.cvReduction>=0?'감소 ':'증가 ')+f(Math.abs(e.cvReduction),'percent'),'percent'],['상위/하위 사분위 생산성 배수',e.before.gap,e.after.gap,e.before.gap&&e.after.gap?f(e.after.gap/e.before.gap,'ratio'):'표본 없음','ratio']];
+  const equityRows=[['기존 하위집단 ('+e.lowerCount+'명) VI/d',e.lowOct,e.lowNov,e.lowGrowth===null?'비교 불가':f(e.lowGrowth,'ratio'),''],['기존 상위집단 ('+e.upperCount+'명) VI/d',e.highOct,e.highNov,e.highGrowth===null?'비교 불가':f(e.highGrowth,'ratio'),''],['상위÷하위 생산성 격차',e.groupGapBefore,e.groupGapAfter,e.groupGapReduction===null?'비교 불가':(e.groupGapReduction>=0?'격차 감소 ':'격차 증가 ')+f(Math.abs(e.groupGapReduction),'percent'),'ratio']];
   equityRows.forEach(([label,before,after,delta,style],i)=>{const row=23+i;text(row,1,4,label);text(row,5,2,f(before,style));text(row,7,2,f(after,style),'#e2f0e9');text(row,9,4,delta,'#e2f0e9').setFontWeight('bold');});
   text(26,1,12,'기존 저생산성 '+e.lowerCount+'명 중 '+e.improved+'명 개선 · 아래 사례는 개선 배수순이 아닌 10월 VI/d가 낮은 순 최대 5명','#dce9ed',null,9);
   [['작업자',1,2],['10월 VI/d',3,2],['11월 VI/d',5,2],['변화 배수',7,2],['C VI 비중 (10월 → 11월)',9,4]].forEach(([v,c,w])=>text(27,c,w,v,'#e7edf3',null,8));
   for(let i=0;i<5;i++){const row=28+i,item=e.rows[i];if(!item){text(row,1,12,'추가 기준 충족 사례 없음','#ffffff','#9aa7b6',8);continue;}[[item.worker,1,2],[f(item.oct),3,2],[f(item.nov),5,2],[f(item.ratio,'ratio'),7,2],[f(item.cShareBefore,'percent')+' → '+f(item.cShare,'percent'),9,4]].forEach(([v,c,w])=>text(row,c,w,v,i%2?'#ffffff':'#eaf0f5'));sheet.setRowHeight(row,23);}
-  text(33,1,12,'CV=작업자별 VI/d의 표준편차÷평균(낮을수록 편차 작음). 사분위 배수=P75÷P25. 동일 인원 비교이며 저생산성 집단 VI/d는 합계 VI÷합계 d. 크롤링 제공자·겸업 사례는 제외. 시기·요청 난이도 및 평균 회귀 영향은 남아 있음.',null,'#607087',8);sheet.setRowHeight(33,30);
-  section(35,'03  역할별 배치와 노드 확장에 필요한 인원');
-  text(36,1,12,'배치 기준: 요청 '+p.target+'근무일 내 처리 / 신규 요청 크롤링 '+f(p.share,'percent')+' / 가용률 '+f(p.u,'percent')+' / 1 FTE=하루 가용 1d (실제 명수 별도)','#dce9ed',null,9);
-  text(37,1,12,'현재 역할별 가용 인원: 크롤링 '+f(p.currentC,'days')+' / 리스팅 '+f(p.currentL,'days')+' FTE'+(p.inferredC||p.inferredL?' (미입력 역할은 11월 관측 d÷평일수로 추정·실제 정원 아님)':' (크롤링 '+p.crawlerHeadcount+'명·리스팅 '+p.listerHeadcount+'명 구성)'),null,'#607087',8);
-  [['요청 수',1,2],['크롤링 필요 d',3,2],['리스팅 필요 d',5,2],['필요 크롤링 FTE / 현구성 명',7,3],['필요 리스팅 FTE / 현구성 명',10,3]].forEach(([v,c,w])=>text(38,c,w,v,'#e7edf3',null,8));
-  const staffing=(v,role)=>v===null?'표본 없음':f(v,'days')+' / '+Math.ceil(v/(role==='crawl'?p.crawlerPerson:p.listerPerson)-1e-9)+'명';
-  p.batches.forEach((v,i)=>{const row=39+i;[[v.count+'개',1,2],[f(v.crawlD,'days'),3,2],[f(v.listingD,'days'),5,2],[staffing(v.crawlers,'crawl'),7,3],[staffing(v.listers,'listing'),10,3]].forEach(([x,c,w])=>text(row,c,w,x,i%2?'#ffffff':'#eaf0f5'));});
-  text(42,1,12,'평균 유입 요청 '+f(p.average)+' VI / 크롤링 '+f(p.rates.crawl)+' VI/d / C 리스팅 '+f(p.rates.listing)+' VI/d. 필요 FTE=필요 d÷목표 근무일÷가용률. 인원은 현재 역할별 1인 가용비율로 올림; 여러 요청을 묶으면 인원을 공동 배치 가능.',null,'#607087',8);sheet.setRowHeight(42,29);
-  text(43,1,4,'11월 유입 관측 '+p.rows.length+'개 노드 · '+p.totalRequests+'요청','#dce9ed');text(43,5,4,'노드당 '+f(p.perNodeRequests)+'요청/평일','#dce9ed');text(43,9,4,'노드당 '+f(p.perNodeVI)+' VI/평일','#dce9ed');
-  text(44,1,6,'노드 1개 크롤링 '+f(p.cPer,'days')+' FTE · 현구성 '+f(p.cPer===null?null:p.cPer/p.crawlerPerson,'days')+'명분','#e2f0e9');text(44,7,6,'노드 1개 리스팅 '+f(p.lPer,'days')+' FTE · 현구성 '+f(p.lPer===null?null:p.lPer/p.listerPerson,'days')+'명분','#e2f0e9');
-  text(45,1,6,'전량 크롤링 시 현재 노드: 크롤링 '+f(p.actualC,'days')+' FTE');text(45,7,6,'전량 크롤링 시 현재 노드: 리스팅 '+f(p.actualL,'days')+' FTE');
-  text(46,1,12,'평균 노드 한계 '+f(p.limit,'integer')+'개 (100% 산술 '+f(p.hardLimit,'integer')+'개) / 현재 노드 수요를 유지하며 추가 '+f(p.extra,'integer')+'개'+(p.overloaded?' · 현재 가용 인원부터 보강 필요':p.extra!==null?' · 추가 '+(p.extra+1)+'개째부터 인원 보강 필요':''),'#e2f0e9','#15364a',10).setFontWeight('bold');sheet.setRowHeight(46,27);
-  [['유입 상위 노드',1,3],['요청/평일',4,2],['VI/평일',6,3],['크롤링 FTE',9,2],['리스팅 FTE',11,2]].forEach(([v,c,w])=>text(47,c,w,v,'#e7edf3',null,8));
-  for(let i=0;i<4;i++){const v=p.rows[i],row=48+i;if(!v){text(row,1,12,'추가 유입 노드 없음','#ffffff','#9aa7b6',8);continue;}[[v.node,1,3],[f(v.requestsPerDay),4,2],[f(v.viPerDay),6,3],[f(v.crawlFte,'days'),9,2],[f(v.listingFte,'days'),11,2]].forEach(([x,c,w])=>text(row,c,w,x,i%2?'#ffffff':'#eaf0f5'));}
-  text(52,1,12,'표시는 유입 VI/평일 상위 4개, 확장 계산은 관측 '+p.rows.length+'개 노드 전체 사용. 신규 노드는 최초 유입일부터의 평일로 보정. 유입량이 다른 노드를 같은 개수만으로 취급하지 않음.',null,'#607087',8);sheet.setRowHeight(52,26);
-  [['확장 후 노드',1,2],['필요 크롤링 FTE',3,2],['필요 리스팅 FTE',5,2],['추가 크롤링 FTE / 현구성 명',7,3],['추가 리스팅 FTE / 현구성 명',10,3]].forEach(([v,c,w])=>text(53,c,w,v,'#e7edf3',null,8));
-  p.scenarios.forEach((v,i)=>{const row=54+i;[[v.nodes+'개',1,2],[f(v.crawlers,'days'),3,2],[f(v.listers,'days'),5,2],[staffing(v.addC,'crawl'),7,3],[staffing(v.addL,'listing'),10,3]].forEach(([x,c,w])=>text(row,c,w,x,i%2?'#ffffff':'#eaf0f5'));});
-  text(58,1,12,'현재 노드별 유입 속도 + 추가 노드×평균 노드 유입 속도. 인원은 역할별 분리. 실제 가용 인원을 옵션에 입력해야 채용 한계를 확정할 수 있음. 가용률 100%는 여유 없는 산술상 하한으로, 납기나 최적 배치를 보장하지 않음.',null,'#607087',8);sheet.setRowHeight(58,29);
-  text(59,1,12,'2주 목표=10근무일(공휴일 미반영), 기본 15% 여유. 크롤링 1 FTE당 리스팅 '+(p.cPer>0?f(p.lPer/p.cPer,'days'):'표본 없음')+' FTE가 균형 배치 기준 (현구성 크롤링 1명:리스팅 '+(p.cPer>0?f(p.lPer/p.cPer*p.crawlerPerson/p.listerPerson,'days'):'표본 없음')+'명). 새 노드는 평균 수요 가정.',null,'#607087',8);sheet.setRowHeight(59,27);
+  text(33,1,12,'상·하위는 10월 기준으로 나눈 뒤 11월에도 같은 사람을 유지. 집단 생산성=합계 VI÷합계 d. 상위÷하위가 1배에 가까워질수록 격차가 작음. 크롤링 담당자는 제외하며 시기·난이도·평균 회귀 영향은 남아 있음.',null,'#607087',8);sheet.setRowHeight(33,30);
+  section(35,'03  현재 인원으로 노드 몇 개까지 운영할 수 있나? — 1주 처리 목표');
+  const people=(v,role)=>v===null?null:Math.max(0,Math.ceil(v/(role==='crawl'?p.crawlerPerson:p.listerPerson)-1e-9)),personText=(v,role)=>v===null?'계산 불가':people(v,role)+'명';
+  const maxNodes=p.boundary.length?p.boundary[0].nodes:null;
+  text(36,1,12,p.overloaded?'현재 '+p.rows.length+'개 노드 물량부터 인원 보강 필요':maxNodes===null?'수용 노드 수 계산 불가 — 충분히 작업한 인원의 기록이 필요함':'현재 인원으로 총 '+maxNodes+'개 노드까지 · 지금보다 '+p.extra+'개 추가 가능','#e2f0e9','#15364a',16).setFontWeight('bold');sheet.setRowHeight(36,34);
+  text(37,1,12,'1주='+p.target+'근무일. 매주 들어오는 요청을 그 주에 처리할 수 있는 물량 기준이며, 새 노드는 기존 평균 물량으로 계산.',null,'#607087',9);
+  text(38,1,6,'현재 크롤링 '+p.crawlerHeadcount+'명','#dce9ed',null,11);text(38,7,6,'현재 리스팅 '+p.listerHeadcount+'명','#dce9ed',null,11);
+  text(39,1,12,'현재 유입 노드 '+p.rows.length+'개 / 노드 1개당 주 평균 '+f(p.perNodeRequests===null?null:p.perNodeRequests*p.target)+'요청 · '+f(p.perNodeVI===null?null:p.perNodeVI*p.target,'integer')+' VI',null,'#33586a',10);
+  text(40,1,12,'생산성 기준: 11월 '+p.minListingDays+'기록일 이상 리스팅한 '+p.eligibleListerCount+'명만 포함 (미달 '+p.excludedListerCount+'명 제외) · 현재 개인별 근무비율 반영',null,'#607087',9);
+  [['운영 노드 수',1,2],['필요 크롤링',3,2],['필요 리스팅',5,2],['현재보다 더 배정할 인원',7,6]].forEach(([v,c,w])=>text(41,c,w,v,'#e7edf3',null,9));
+  const additions=v=>v.addC===null||v.addL===null?'계산할 작업 기록 부족':people(v.addC,'crawl')===0&&people(v.addL,'listing')===0?'추가 없음':'크롤링 +'+people(v.addC,'crawl')+'명 / 리스팅 +'+people(v.addL,'listing')+'명';
+  p.expansionSteps.forEach((v,i)=>{const row=42+i;[[v.nodes+'개'+(i===0?(p.boundary.length?' (한계)':' (현재)'):' (+'+i+')'),1,2],[personText(v.crawlers,'crawl'),3,2],[personText(v.listers,'listing'),5,2],[additions(v),7,6]].forEach(([x,c,w])=>text(row,c,w,x,i%2?'#ffffff':'#eaf0f5'));sheet.setRowHeight(row,24);});
+  text(48,1,12,'노드 1개를 더 맡을 때 필요한 일감: 크롤링 '+f(p.cPer===null?null:p.cPer/p.crawlerPerson,'days')+'명분 + 리스팅 '+f(p.lPer===null?null:p.lPer/p.listerPerson,'days')+'명분. 여러 노드를 함께 맡기므로 매번 새 인원을 1명씩 뽑는 뜻은 아님.',null,'#607087',9);sheet.setRowHeight(48,30);
+  text(50,1,12,'언제 인원을 더 늘려야 하나?','#15364a','#ffffff',11).setFontWeight('bold');
+  if(p.boundary.length){p.boundary.forEach((v,i)=>{const row=51+i;text(row,1,3,v.nodes+'개 노드',i?'#fff0dc':'#e2f0e9');text(row,4,9,i?additions(v)+' 배정 필요':'현재 인원으로 가능',i?'#fff0dc':'#e2f0e9',null,11);});}else{text(51,1,12,p.overloaded?'위 표의 현재 노드 행부터 필요한 추가 배정을 확인':'작업 기록이 부족해 증원 시점을 계산할 수 없음','#fff0dc');}
+  text(54,1,12,'필요 인원은 현재 근무비율(크롤링 '+p.crawlerHeadcount+'명=하루 '+f(p.currentC,'days')+'d, 리스팅 '+p.listerHeadcount+'명=하루 '+f(p.currentL,'days')+'d)을 유지한다고 가정하고 올림. 역할 간 자동 전환은 가정하지 않음.',null,'#607087',8);sheet.setRowHeight(54,28);
+  text(55,1,12,'갑작스러운 요청에 대비해 '+f(1-p.u,'percent')+' 여유를 남긴 계획. 신규 요청은 크롤링 '+f(p.share,'percent')+'로 가정. 현재 노드별 유입량은 유지하고 추가 노드만 평균 물량 적용.',null,'#607087',8);sheet.setRowHeight(55,27);
+  text(56,1,12,'실제 평균 리드타임 1주를 보장하는 예측은 아님. 기존 대기 물량·홀드·승인·공휴일이 늘면 처리 기간도 늘어날 수 있음.',null,'#607087',8);sheet.setRowHeight(56,26);
   section(60,'04  주간 리스팅 작업 요청 기준 — 크롤링 비중·처리 VI·VI/d');
   const headers=[['주차 · 월요일~일요일',1,4],['작업 요청',5,1],['그중 크롤링',6,1],['요청 비중',7,1],['주간 처리 VI',8,2],['d',10,1],['VI/d',11,2]];
   headers.forEach(([label,col,width])=>text(61,col,width,label,'#dce9ed',null,8));
@@ -245,7 +245,7 @@ function crhRender_(ss,r){
   text(end,1,12,n.first&&n.last?'W1→W'+n.last.number+': 요청 크롤링 비중 '+(n.shareChange===null?'—':(n.shareChange*100).toFixed(1)+'%p')+' / VI/d '+df(n.growth,'ratio'):'11월 W1은 11/2부터 집계',null,'#15364a',11).setFontWeight('bold');sheet.setRowHeight(end,26);
   const notes=[
     '9월 '+(r.september.start||'없음')+'부터 ('+r.september.method+'). C/N은 같은 날 혼합일 제외. 전체 C/N은 양쪽 2일 기준 통과 인원 전체의 각각 VI 합계÷각각 d 합계. 개인별 평균·중앙값이 아님.',
-    '역할별 요청 배치는 11/1~기준일 유입 요청의 평균 VI로 계산. 크롤링 d와 리스팅 d를 분리하고 10근무일 목표·가용률로 인원을 환산. 합계 d는 실제 요청 경과기간이 아님.',
+    '3번은 매주 들어온 물량을 그 주에 처리하는 1주 용량 계획. 충분히 리스팅한 작업자만 속도 기준에 포함하고 크롤링·리스팅 인원은 분리. 실제 평균 리드타임을 직접 예측한 값은 아님.',
     '노드 확장은 새 요청을 모두 크롤링하는 가정. 11월 유입 관측 노드 기준으로 노드당 평일 유입량을 계산하며 운영 노드 목록의 확정 정원이 아님. 물량 미확정 요청은 유입 평균으로 추정. 현재 요청 속성은 기준일 스냅샷이 아님.',
     '크롤링 세션이 없으면 요청당 1일×현재 작업자 근무비율을 적용. 세션에서 계산한 값과 합쳐 총 d 하나로 표시. 작업시간이 아닌 근무일 기준 계획값.',
     'W1=11/2~11/8, 이후 월~일 단위. 진행 중 주는 기준일까지. 크롤링 비중=그중 CRAWL_COMPLETED 요청 수÷작업 요청 수. 주간 VI/d=주간 처리 VI÷주간 d. 같은 요청은 여러 날짜·작업자에 걸쳐도 주 내 1건. 주가 바뀌면 다시 셈.',
@@ -262,16 +262,19 @@ function crhEquity_(parsed,c,o){
   const people=[];display.forEach((worker,name)=>{const a=groups.get(JSON.stringify([name,'2026-10'])),b=groups.get(JSON.stringify([name,'2026-11']));if(!a||!b||a.bad||b.bad||a.days.size<(o.minRecordedDays||2)||b.days.size<(o.minRecordedDays||2))return;const oct=crhRate_(a.vi,crhDays_(a.days,c)),nov=crhRate_(b.vi,crhDays_(b.days,c));if(oct===null||nov===null||oct<0||nov<0)return;people.push({name,worker,oct,nov,ratio:crhRatio_(nov,oct),a,b,cShare:b.vi>0?b.cvi/b.vi:null});});
   people.sort((a,b)=>a.oct-b.oct||a.name.localeCompare(b.name));const cut=crhMedian_(people.map(p=>p.oct)),lower=people.filter(p=>p.oct<=cut),upper=people.filter(p=>p.oct>cut),pool=(ps,key)=>{let vi=0,d=0;ps.forEach(p=>{vi+=p[key].vi;d+=crhDays_(p[key].days,c);});return crhRate_(vi,d);};
   const before=crhDispersion_(people.map(p=>p.oct)),after=crhDispersion_(people.map(p=>p.nov)),lowOct=pool(lower,'a'),lowNov=pool(lower,'b'),highOct=pool(upper,'a'),highNov=pool(upper,'b');
-  return {minDays:o.minRecordedDays||2,excluded:Array.from(excluded),count:people.length,cut,lowerCount:lower.length,improved:lower.filter(p=>p.nov>p.oct).length,lowOct,lowNov,lowGrowth:crhRatio_(lowNov,lowOct),highOct,highNov,before,after,cvReduction:before.cv>0&&after.cv!==null?1-after.cv/before.cv:null,rows:lower.slice(0,5).map(p=>({worker:p.worker,oct:p.oct,nov:p.nov,ratio:p.ratio,cShare:p.cShare,cShareBefore:p.a.vi>0?p.a.cvi/p.a.vi:null,octDays:p.a.days.size,novDays:p.b.days.size})),all:people};
+  const groupGapBefore=crhRatio_(highOct,lowOct),groupGapAfter=crhRatio_(highNov,lowNov);
+  return {upperCount:upper.length,highGrowth:crhRatio_(highNov,highOct),groupGapBefore,groupGapAfter,groupGapReduction:groupGapBefore>0&&groupGapAfter!==null?1-groupGapAfter/groupGapBefore:null,minDays:o.minRecordedDays||2,excluded:Array.from(excluded),count:people.length,cut,lowerCount:lower.length,improved:lower.filter(p=>p.nov>p.oct).length,lowOct,lowNov,lowGrowth:crhRatio_(lowNov,lowOct),highOct,highNov,before,after,cvReduction:before.cv>0&&after.cv!==null?1-after.cv/before.cv:null,rows:lower.slice(0,5).map(p=>({worker:p.worker,oct:p.oct,nov:p.nov,ratio:p.ratio,cShare:p.cShare,cShareBefore:p.a.vi>0?p.a.cvi/p.a.vi:null,octDays:p.a.days.size,novDays:p.b.days.size})),all:people};
 }
 function crhWeekdays_(start,end){if(!start||!end||start>end)return 0;let n=0;const d=new Date(start+'T00:00:00Z'),last=new Date(end+'T00:00:00Z');for(;d<=last;d.setUTCDate(d.getUTCDate()+1)){if(d.getUTCDay()!==0&&d.getUTCDay()!==6)n++;}return n;}
 function crhCapacity_(parsed,c,o,summary,equity){
-  const target=o.targetWorkdays===undefined?10:o.targetWorkdays,share=o.futureCrawlShare===undefined?1:o.futureCrawlShare,u=o.utilization===undefined?1:o.utilization;
+  const target=o.targetWorkdays===undefined?5:o.targetWorkdays,share=o.futureCrawlShare===undefined?1:o.futureCrawlShare,u=o.utilization===undefined?1:o.utilization;
   if(!(target>0)||!Number.isFinite(target)||!(share>=0&&share<=1)||!(u>0&&u<=1))throw Error('targetWorkdays>0, futureCrawlShare=0~1, utilization=0 초과 1 이하로 입력하세요.');
   for(const key of ['crawlerHeadcount','listerHeadcount'])if(o[key]!==null&&o[key]!==undefined&&(!Number.isInteger(o[key])||o[key]<1))throw Error(key+'는 1 이상의 인원 정수여야 합니다.');
   for(const key of ['currentCrawlers','currentListers'])if(o[key]!==null&&o[key]!==undefined&&(!Number.isFinite(o[key])||o[key]<0))throw Error(key+'는 0 이상의 전담 가능 인원(FTE)이어야 합니다.');
   const first='2026-11-01',workdays=crhWeekdays_(first,o.asOf),excluded=new Set(equity.excluded),cb=crhBucket_(),nb=crhBucket_(),all=crhBucket_();
-  parsed.records.filter(s=>s.day>=first&&s.day<=o.asOf&&!excluded.has(s.name)).forEach(s=>{crhAdd_(all,s);crhAdd_(parsed.requests[s.id]?.stage==='CRAWL_COMPLETED'?cb:nb,s);});
+  const minListingDays=o.minCapacityListingDays===undefined?5:o.minCapacityListingDays;if(!Number.isInteger(minListingDays)||minListingDays<1)throw Error('minCapacityListingDays는 1 이상의 정수여야 합니다.');
+  const listingDates=new Map();parsed.records.filter(s=>s.day>=first&&s.day<=o.asOf&&!excluded.has(s.name)).forEach(s=>{if(!listingDates.has(s.name))listingDates.set(s.name,new Set());listingDates.get(s.name).add(s.day);});const eligibleListers=new Set(Array.from(listingDates).filter(([name,days])=>days.size>=minListingDays).map(([name])=>name));
+  parsed.records.filter(s=>s.day>=first&&s.day<=o.asOf&&eligibleListers.has(s.name)).forEach(s=>{crhAdd_(all,s);crhAdd_(parsed.requests[s.id]?.stage==='CRAWL_COMPLETED'?cb:nb,s);});
   const cr=summary['2026-11'].crawlRate,lr=cb.days.size>=(o.minRecordedDays||2)?crhRate_(cb.vi,crhDays_(cb.days,c)):null,nr=nb.days.size>=(o.minRecordedDays||2)?crhRate_(nb.vi,crhDays_(nb.days,c)):null;
   const need=(q,speed)=>q===0?0:Number.isFinite(q)&&q>0&&speed>0?q/speed:null,add=(a,b)=>a===null||b===null?null:a+b;
   function effort(vi){return {crawl:need(vi===null?null:vi*share,cr),listing:add(need(vi===null?null:vi*share,lr),need(vi===null?null:vi*(1-share),nr))};}
@@ -285,6 +288,8 @@ function crhCapacity_(parsed,c,o,summary,equity){
   const crawlerPerson=o.crawlerHeadcount>0&&currentC>0?currentC/o.crawlerHeadcount:1,listerPerson=o.listerHeadcount>0&&currentL>0?currentL/o.listerHeadcount:1;
   const batches=[1,5,10].map(count=>{const e=effort(average===null?null:average*count);return {count,crawlD:e.crawl,listingD:e.listing,crawlers:e.crawl===null?null:e.crawl/(target*u),listers:e.listing===null?null:e.listing/(target*u)};});
   const actualC=rows.every(r=>r.crawlFte!==null)?rows.reduce((n,r)=>n+r.crawlFte,0):null,actualL=rows.every(r=>r.listingFte!==null)?rows.reduce((n,r)=>n+r.listingFte,0):null,spareC=actualC===null||currentC===null?null:currentC-actualC,spareL=actualL===null||currentL===null?null:currentL-actualL,extraC=capacity(spareC,cPer),extraL=capacity(spareL,lPer),extra=extraC===null||extraL===null?null:Number.isFinite(Math.min(extraC,extraL))?Math.max(0,Math.floor(Math.min(extraC,extraL)+1e-9)):null;
-  const scenarios=Array.from(new Set([rows.length,rows.length+1,...(extra!==null?[rows.length+extra,rows.length+extra+1]:[]),rows.length+3,rows.length+5])).slice(0,4).map(nodes=>{const n=nodes-rows.length,cf=actualC===null||cPer===null?null:actualC+n*cPer,lf=actualL===null||lPer===null?null:actualL+n*lPer;return {nodes,crawlers:cf,listers:lf,addC:cf===null||currentC===null?null:Math.max(0,cf-currentC),addL:lf===null||currentL===null?null:Math.max(0,lf-currentL)};});
-  return {target,share,u,workdays,crawlerHeadcount:o.crawlerHeadcount||null,listerHeadcount:o.listerHeadcount||null,crawlerPerson,listerPerson,hardLimit,average,rates:{crawl:cr,listing:lr,manual:nr},rows,totalRequests,nodeDays,perNodeRequests,perNodeVI,cPer,lPer,currentC,currentL,inferredC:o.currentCrawlers===null||o.currentCrawlers===undefined,inferredL:o.currentListers===null||o.currentListers===undefined,limit,extra,overloaded:spareC!==null&&spareL!==null&&(spareC<0||spareL<0),actualC,actualL,batches,scenarios,excludedIncoming:Object.values(parsed.requests).filter(r=>{const d=laDay_(r.start);return !d||d>o.asOf;}).length};
+  const nodeStaffing=nodes=>{const n=nodes-rows.length,cf=actualC===null||cPer===null?null:actualC+n*cPer,lf=actualL===null||lPer===null?null:actualL+n*lPer;return {nodes,crawlers:cf,listers:lf,addC:cf===null||currentC===null?null:Math.max(0,cf-currentC),addL:lf===null||currentL===null?null:Math.max(0,lf-currentL)};};
+  const scenarios=Array.from(new Set([rows.length,rows.length+1,...(extra!==null?[rows.length+extra,rows.length+extra+1]:[]),rows.length+3,rows.length+5])).slice(0,4).map(nodeStaffing),nodeSteps=Array.from({length:6},(_,i)=>nodeStaffing(rows.length+i)),boundary=extra!==null&&spareC>=0&&spareL>=0?[nodeStaffing(rows.length+extra),nodeStaffing(rows.length+extra+1)]:[];
+  const expansionSteps=boundary.length?Array.from({length:6},(_,i)=>nodeStaffing(boundary[0].nodes+i)):nodeSteps;
+  return {target,share,u,workdays,expansionSteps,minListingDays,eligibleListerCount:eligibleListers.size,excludedListerCount:listingDates.size-eligibleListers.size,crawlerHeadcount:o.crawlerHeadcount||null,listerHeadcount:o.listerHeadcount||null,crawlerPerson,listerPerson,hardLimit,average,rates:{crawl:cr,listing:lr,manual:nr},nodeSteps,boundary,rows,totalRequests,nodeDays,perNodeRequests,perNodeVI,cPer,lPer,currentC,currentL,inferredC:o.currentCrawlers===null||o.currentCrawlers===undefined,inferredL:o.currentListers===null||o.currentListers===undefined,limit,extra,overloaded:spareC!==null&&spareL!==null&&(spareC<0||spareL<0),actualC,actualL,batches,scenarios,excludedIncoming:Object.values(parsed.requests).filter(r=>{const d=laDay_(r.start);return !d||d>o.asOf;}).length};
 }

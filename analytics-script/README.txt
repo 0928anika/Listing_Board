@@ -1,3 +1,6 @@
+11월 보고 최신: 3번은 11월 5기록일 이상 작업자만 속도 계산. 1주 목표 노드 수·노드 +1개당 역할별 인원을 쉽게 표시.
+2번은 10월 고정 상위·하위 집단의 전후 수치와 격차를 함께 표시. LeadershipReport.gs 교체 후 buildNovemberReport 실행.
+
 11월 보고 최신: 11/27까지, 저생산성 고정집단·CV 편차, 역할별 인원 및 노드 확장.
 크롤링 4명/2d, 리스팅 7명/6.5d, 2주 목표(10근무일).
 LeadershipReport.gs만 교체 후 buildNovemberReport 실행. 상세: NOVEMBER-REPORT.md.

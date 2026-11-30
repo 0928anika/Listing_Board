@@ -5,7 +5,10 @@ const CRAWLER_HUB_REPORT_OPTIONS={
   septemberStart:'AUTO',
   excludedExampleWorkers:['Oberon','Igoon','Silver'],
   targetWorkdays:5,
-  targetLeadCalendarDays:7,
+  targetLeadCalendarDays:3,
+  forecastCalendarDays:28,
+  currentOperationalNodes:12,
+  demandStressMultiplier:1.2,
   minCapacityListingDays:5,
   currentCrawlers:2,
   crawlerHeadcount:2,
@@ -18,11 +21,12 @@ const CRAWLER_HUB_REPORT_OPTIONS={
 function buildCrawlerHubLeadershipReport(){return buildNovemberReport();}
 function buildNovemberReport(){
   const ss=SpreadsheetApp.getActiveSpreadsheet(),c=laConfig_(ss),o=Object.assign({},CRAWLER_HUB_REPORT_OPTIONS);
+  if(!o.forecastStart)o.forecastStart=Utilities.formatDate(new Date(),'Asia/Seoul','yyyy-MM-dd');if(!o.snapshotDay)o.snapshotDay=o.forecastStart;
   const lock=LockService.getDocumentLock();if(!lock.tryLock(1000))throw Error('다른 갱신이 실행 중입니다. 끝난 뒤 보고서를 만드세요.');
   try{
     const data=laRead_(c.id),report=crhBuild_(data,c,o);
     crhRender_(ss,report);
-    console.log(JSON.stringify({report:'11월 보고',asOf:o.asOf,matchedWorkers:report.paired.count,quality:report.quality,capacityCheck:{nodes:report.capacity.rows.length,currentC:report.capacity.currentC,currentL:report.capacity.currentL,modelC:report.capacity.actualC,modelL:report.capacity.actualL,incomingVI:report.capacity.incomingVI,listingVI:report.capacity.listingHandledVI,rates:report.capacity.rates},leadCheck:{target:report.capacity.leadTime.target,sampleCount:report.capacity.leadTime.sampleCount,observedMean:report.capacity.leadTime.observedMean,factor:report.capacity.leadTime.calibrationFactor,limit:report.capacity.leadTime.limit}}));
+    console.log(JSON.stringify({report:'11월 보고',asOf:o.asOf,matchedWorkers:report.paired.count,quality:report.quality,capacityCheck:{nodes:report.capacity.rows.length,currentC:report.capacity.currentC,currentL:report.capacity.currentL,modelC:report.capacity.actualC,modelL:report.capacity.actualL,incomingVI:report.capacity.incomingVI,listingVI:report.capacity.listingHandledVI,rates:report.capacity.rates},leadCheck:{target:report.capacity.leadTime.target,sampleCount:report.capacity.leadTime.sampleCount,observedMean:report.capacity.leadTime.observedMean,method:report.capacity.leadTime.forecastMethod,horizon:report.capacity.leadTime.horizon,limit:report.capacity.leadTime.limit,normalisedLimit:report.capacity.leadTime.normalisedLimit,crawlRate:report.capacity.supply.crawlRate,readyVI:report.capacity.supply.readyVI,pendingVI:report.capacity.supply.pendingVI}}));
   }finally{lock.releaseLock();}
 }
 function crhMedian_(values){const a=values.filter(v=>typeof v==='number'&&Number.isFinite(v)).sort((a,b)=>a-b),n=a.length;return n?(a[Math.floor((n-1)/2)]+a[Math.floor(n/2)])/2:null;}
@@ -36,8 +40,8 @@ function crhRead_(data,c,o){
   if(!/^2026-11-(0[1-9]|[12]\d|30)$/.test(o.asOf))throw Error('이 일회용 보고서는 2026년 9·10·11월용입니다. asOf를 2026-11-DD로 입력하세요.');
   if(!Number.isInteger(o.minRecordedDays)||o.minRecordedDays<1)throw Error('minRecordedDays는 1 이상의 정수여야 합니다.');
   const requests=Object.create(null),rt=laTable_(data.REQUESTS,['Request ID','Node','크롤링 단계','크롤링 작업자','Total VI'],'REQUESTS');
-  rt.rows.forEach(r=>{const v=n=>r[rt.h[n]],id=String(v('Request ID')||'').trim();if(!id)return;if(requests[id])throw Error('중복 Request ID: '+id);requests[id]={id:id,node:String(v('Node')||'미지정'),brand:String(v('Brand')||'미지정'),stage:String(v('크롤링 단계')||'').trim().toUpperCase(),creator:String(v('크롤링 작업자')||'').trim(),total:v('Total VI'),workStart:v('Started At'),status:v('Status'),start:v('Requested At'),end:v('Completed At'),blocked:v('Blocked Time (Hours)'),blockedAt:v('Blocked At'),resumedAt:v('Resumed At'),holdMarkersAvailable:rt.h['Blocked At']!==undefined&&rt.h['Resumed At']!==undefined,type:String(v('Request Type')||'')};});
-  const records=[],crawlRecords=[],seen=new Set(),rawGroups=new Set(),aggregates=new Set(),quality={invalidListing:0,missingCrawlDate:0,unknownPreparedVi:0,missingRatio:new Set(),missingCreator:new Set()};
+  rt.rows.forEach(r=>{const v=n=>r[rt.h[n]],id=String(v('Request ID')||'').trim();if(!id)return;if(requests[id])throw Error('중복 Request ID: '+id);requests[id]={id:id,node:String(v('Node')||'미지정'),brand:String(v('Brand')||'미지정'),stage:String(v('크롤링 단계')||'').trim().toUpperCase(),creator:String(v('크롤링 작업자')||'').trim(),total:v('Total VI'),listingDone:v('3P Completed VI'),crawlRequired:v('크롤링 필요')===true,workStart:v('Started At'),status:v('Status'),start:v('Requested At'),end:v('Completed At'),blocked:v('Blocked Time (Hours)'),blockedAt:v('Blocked At'),resumedAt:v('Resumed At'),holdMarkersAvailable:rt.h['Blocked At']!==undefined&&rt.h['Resumed At']!==undefined,type:String(v('Request Type')||'')};});
+  const records=[],crawlRecords=[],crawlEvidenceAll=[],seen=new Set(),rawGroups=new Set(),aggregates=new Set(),quality={invalidListing:0,missingCrawlDate:0,unknownPreparedVi:0,missingRatio:new Set(),missingCreator:new Set()};
   const inside=day=>day>='2026-09-01'&&day<=o.asOf;
   const external=name=>(c.external||new Set()).has(crhName_(name));
   const st=laTable_(data.WORK_SESSIONS,['Worker','Request ID','Stage','Status','Ended At','Completed VI Delta'],'WORK_SESSIONS');
@@ -46,7 +50,7 @@ function crhRead_(data,c,o){
     if(!name||external(name)||!id)return;
     if(stage==='CRAWL'){
       const day=laDay_(v('Ended At'))||laDay_(v('Started At'));if(!day){quality.missingCrawlDate++;return;}
-      if(day<=o.asOf)crawlRecords.push({worker:name,name:crhName_(name),id:id,day:day});return;
+      crawlEvidenceAll.push({worker:name,name:crhName_(name),id:id,day:day});if(day<=o.asOf)crawlRecords.push({worker:name,name:crhName_(name),id:id,day:day});return;
     }
     if(stage!=='3P'||String(v('Status')||'').toUpperCase()==='ACTIVE')return;
     const day=laDay_(v('Ended At'));if(!day||!inside(day))return;
@@ -64,7 +68,7 @@ function crhRead_(data,c,o){
     records.push({worker:name,name:crhName_(name),id:id,day:day,vi:valid?v('Completed VI Delta'):0,valid:valid});
   });}
   records.concat(crawlRecords).forEach(s=>{if(!Object.prototype.hasOwnProperty.call(c.weights||{},s.name))quality.missingRatio.add(s.name);});
-  return {requests:requests,records:records,crawlRecords:crawlRecords,quality:quality,inside:inside};
+  return {requests:requests,records:records,crawlRecords:crawlRecords,crawlEvidenceAll:crawlEvidenceAll,quality:quality,inside:inside};
 }
 function crhBucket_(){return {vi:0,days:new Set(),requests:new Set()};}
 function crhAdd_(bucket,s){bucket.vi+=s.vi;bucket.days.add(JSON.stringify([s.name,s.day]));bucket.requests.add(s.id);}
@@ -193,7 +197,7 @@ function crhRender_(ss,r){
   if(!sheet){const old=ss.getSheetByName('Crawler Hub 리더 보고');if(old&&old.getRange('A1').getValue()==='CRAWLER HUB | IMPACT REVIEW'){old.setName(name);sheet=old;}}
   if(sheet&&!['CRAWLER HUB | IMPACT REVIEW','11월 보고 | CRAWLER HUB','11월 운영 현황'].includes(sheet.getRange('A1').getValue()))throw Error('동일 이름의 기존 탭이 있습니다. 이름을 바꿔 보존한 뒤 다시 실행하세요.');
   if(!sheet)sheet=ss.insertSheet(name);
-  const height=90;if(sheet.getMaxRows()<height)sheet.insertRowsAfter(sheet.getMaxRows(),height-sheet.getMaxRows());if(sheet.getMaxColumns()<12)sheet.insertColumnsAfter(sheet.getMaxColumns(),12-sheet.getMaxColumns());
+  const height=100;if(sheet.getMaxRows()<height)sheet.insertRowsAfter(sheet.getMaxRows(),height-sheet.getMaxRows());if(sheet.getMaxColumns()<12)sheet.insertColumnsAfter(sheet.getMaxColumns(),12-sheet.getMaxColumns());
   sheet.getRange(1,1,sheet.getMaxRows(),sheet.getMaxColumns()).getMergedRanges().forEach(x=>x.breakApart());sheet.clear();sheet.getRange(1,1,height,12).setBackground('#f4f7fb').setFontFamily('Arial').setFontSize(9).setFontColor('#23324b').setVerticalAlignment('middle');sheet.setColumnWidths(1,12,94);sheet.setRowHeights(1,height,19);sheet.setHiddenGridlines(true);sheet.setFrozenRows(0);sheet.setTabColor('#276b73');
   const grid=Array.from({length:height},()=>Array(12).fill('')),merges=[];sheet.getRange(1,1,height,12).setNumberFormat('@');
   function text(row,col,width,value,bg,color,size){const cell=sheet.getRange(row,col,1,width);if(width>1)merges.push([row,col,1,width]);grid[row-1][col-1]=laReportValue_(String(value),'');cell.setWrap(true);if(bg)cell.setBackground(bg);if(color)cell.setFontColor(color);if(size)cell.setFontSize(size);return cell;}
@@ -219,39 +223,55 @@ function crhRender_(ss,r){
   [['작업자',1,2],['10월 VI/d',3,2],['11월 VI/d',5,2],['변화 배수',7,2],['C VI 비중 (10월 → 11월)',9,4]].forEach(([v,c,w])=>text(27,c,w,v,'#e7edf3',null,8));
   for(let i=0;i<5;i++){const row=28+i,item=e.rows[i];if(!item){text(row,1,12,'추가 기준 충족 사례 없음','#ffffff','#9aa7b6',8);continue;}[[item.worker,1,2],[f(item.oct),3,2],[f(item.nov),5,2],[f(item.ratio,'ratio'),7,2],[f(item.cShareBefore,'percent')+' → '+f(item.cShare,'percent'),9,4]].forEach(([v,c,w])=>text(row,c,w,v,i%2?'#ffffff':'#eaf0f5'));sheet.setRowHeight(row,23);}
   text(33,1,12,'상·하위는 10월 기준으로 나눈 뒤 11월에도 같은 사람을 유지. 집단 생산성=합계 VI÷합계 d. 상위÷하위가 1배에 가까워질수록 격차가 작음. 집단 비교는 Silver만 제외하고, 아래 개선 사례에서만 크롤링 담당자를 제외. 시기·난이도 영향은 남아 있음.',null,'#607087',8);sheet.setRowHeight(33,30);
-  section(35,'03  요청 1건당 홀드 제외 평균 리드타임 7일 기준 — 노드·배정 d 추정');
-  const lm=p.leadTime,dayText=v=>v===null||v===undefined?'계산 불가':f(v,'days')+'d';
-  const leadText=v=>v===null||v===undefined?'계산 불가':v===Infinity?'대기 누적 (처리용량 초과)':'약 '+f(v,'days')+'일';
-  const current=lm.valid?lm.current:null,leadDays=current?current.predictedDays:null;
-  text(36,1,12,!lm.valid?'리드타임 추정에 필요한 유입·생산성 표본 부족':lm.goalFloorExceeded?'관측 평균의 기본 지연 보정분이 7일 이상 — 인력 외 지연 개선도 필요 (모형)':'현재 2d·6.5d의 '+lm.target+'일 목표 권장 상한: '+lm.limit+'개 노드 (현재 '+lm.currentNodes+'개)','#e2f0e9','#15364a',16).setFontWeight('bold');sheet.setRowHeight(36,34);
-  text(37,1,12,'분석대상 11월 완료 '+lm.sampleCount+'건의 홀드 제외 평균 '+leadText(lm.observedMean)+' / '+(lm.calibrated?'이 관측 평균에 맞춰 대기모형 보정':'관측 평균 보정 없이 VI/d 기반 대기모형 사용'),null,'#607087',9);
-  text(38,1,6,'현재 '+lm.currentNodes+'노드 · 요청 평균 '+leadText(leadDays),'#dce9ed',null,11);
-  text(38,7,6,!current?'추정 표본 부족':Number.isFinite(leadDays)&&leadDays<=lm.target?lm.target+'일 목표보다 '+f(lm.target-leadDays,'days')+'일 빠름':lm.target+'일 목표 초과','#dce9ed',null,11);
-  text(39,1,12,'현재 배정: 크롤링 '+dayText(p.currentC)+' · 리스팅 '+dayText(p.currentL)+' / 현 물량의 '+lm.target+'일 목표 배정: '+dayText(current?.crawlD)+' · '+dayText(current?.listingD),null,'#33586a',10);
-  text(40,1,12,'리스팅 속도는 '+p.minListingDays+'기록일 이상 작업자 기준(Silver 제외·크롤링 겸직 포함). 리드타임은 접수→완료에서 홀드를 뺀 달력일.',null,'#607087',9);
-  [['노드 수',1,2],[lm.target+'일 목표 크롤링 d',3,2],[lm.target+'일 목표 리스팅 d',5,2],['현재보다 추가할 d',7,3],['현재 2d·6.5d의 평균 리드타임',10,3]].forEach(([v,c,w])=>text(41,c,w,v,'#e7edf3',null,9));sheet.setRowHeight(41,38);
-  const additions=v=>v.addC===null||v.addL===null?'계산 불가':v.addC<=1e-9&&v.addL<=1e-9?'추가 0d':'크롤링 +'+dayText(v.addC)+' / 리스팅 +'+dayText(v.addL);
-  for(let i=0;i<6;i++){const v=lm.rows[i],row=42+i;if(!v){text(row,1,12,'유입·생산성 표본이 있어야 추정 가능','#ffffff','#9aa7b6',8);continue;}const label=v.nodes+'개'+(v.nodes===lm.currentNodes?' (현재)':v.nodes===lm.limit?' (7일 기준)':' (+'+(v.nodes-lm.limit)+')');[[label,1,2],[dayText(v.crawlD),3,2],[dayText(v.listingD),5,2],[additions(v),7,3],[(v.nodes===0?'요청 없음':leadText(v.predictedDays))+(Number.isFinite(v.predictedDays)&&v.predictedDays>lm.target+1e-9?' (7일 초과)':''),10,3]].forEach(([x,c,w])=>text(row,c,w,x,i%2?'#ffffff':'#eaf0f5'));sheet.setRowHeight(row,27);}
-  text(48,1,12,'오른쪽은 증원 없이 현재 2d·6.5d를 유지할 때의 요청 1건당 평균. 왼쪽 배정·추가 d는 그 노드 수에서도 '+lm.target+'일을 맞추기 위한 값.',null,'#607087',9);sheet.setRowHeight(48,30);
-  text(49,1,12,!lm.valid?'여유 d 계산에 필요한 표본 부족':lm.spareRatio>0?'7일 목표 대비 모형상 배정 여유: 크롤링 '+dayText(lm.spareC)+' / 리스팅 '+dayText(lm.spareL)+' · 현재 배정의 '+f(lm.spareRatio,'percent'):'현재 물량에서 7일 목표까지 줄일 수 있는 배정 여유 없음',lm.spareRatio>0?'#e2f0e9':'#fff0dc',null,10);sheet.setRowHeight(49,29);
-  text(50,1,12,'현재 인원으로 어느 노드 수가 적절한가?','#15364a','#ffffff',11).setFontWeight('bold');
-  text(51,1,12,lm.valid?'평균 '+lm.target+'일 이내를 맞추는 최대 '+lm.limit+'개 노드 · 더 빠른 응답이 목적이면 그보다 적게 운영':'유입량·평균 요청 크기·크롤링/리스팅 속도 확인 필요','#eaf0f5');
-  text(52,1,12,'원자료 속도: 크롤링 '+f(p.rates.crawl)+' VI/d / 리스팅 '+f(p.rates.listing)+' VI/d · 평균 요청 '+f(p.average)+' VI',null,'#607087',9);
-  text(54,1,12,'7일보다 빠를 때의 여유 d는 현재 역할 비율을 유지해 배정을 줄이는 모형값. 실제 유휴시간·과잉 정원을 측정한 값은 아님.',null,'#607087',8);sheet.setRowHeight(54,26);
-  text(55,1,12,'추가 d는 현재 역할별 배정을 줄이지 않고, 예측 평균을 7일 이하로 맞추는 합계 추가 d가 작도록 계산. 신규 요청 크롤링 비중 '+f(p.share,'percent')+' 가정.',null,'#607087',8);sheet.setRowHeight(55,27);
-  text(56,1,12,'역할별 대기모형의 근사 추정: 요청 유입·크기·난이도가 기존과 같다고 가정. 현재 관측 평균에 보정하므로 독립 검증된 인력 최적화 결과는 아님.',null,'#607087',8);sheet.setRowHeight(56,27);
-  section(60,'04  주간 리스팅 작업 요청 기준 — 크롤링 비중·처리 VI·VI/d');
+  section(35,'03  홀드 제외 평균 리드타임 3일 목표 — 12~17노드와 크롤링 공급 검토');
+  const lm=p.leadTime,sp=p.supply,dayText=v=>v===null||v===undefined?'계산 불가':f(v,'days')+'d',leadText=v=>v===null||v===undefined?'계산 불가':Number.isFinite(v)?'약 '+f(v,'days')+'일':'가용 배정 0d로 완료 불가';
+  const current=lm.valid?lm.current:null;
+  text(36,1,12,!lm.valid?'요청 규모·생산성 표본 확인 필요':'3일 목표 노드 상한: 현재 대기 포함 '+lm.limit+'개 / 대기 해소·정상 유입 시 '+lm.normalisedLimit+'개','#e2f0e9','#15364a',16).setFontWeight('bold');sheet.setRowHeight(36,34);
+  text(37,1,12,'예측 범위 '+lm.forecastStart+'부터 '+lm.horizon+'달력일 유입 요청. 각 요청을 완료될 때까지 계산한 평균. 실제 완료 '+lm.sampleCount+'건 홀드 제외 평균 '+leadText(lm.observedMean)+'는 비교 참고.',null,'#607087',9);sheet.setRowHeight(37,30);
+  text(38,1,6,'현재 '+lm.currentNodes+'노드 · 예상 평균 '+leadText(current?.predictedDays),'#dce9ed',null,11);text(38,7,6,!current?'계산 표본 부족':current.predictedDays<=lm.target?'3일 목표 이내':'현재 배정으로 3일 목표 초과','#dce9ed',null,11);
+  text(39,1,12,'현재 2d·6.5d / 3일 목표·공급 회복을 반영한 배정: 크롤링 '+dayText(current?.crawlD)+' · 리스팅 '+dayText(current?.listingD),null,'#33586a',10);
+  text(40,1,12,'크롤링 속도 '+f(sp.crawlRate)+' VI/d ('+sp.rateSource+') / 리스팅 '+f(sp.listingRate)+' VI/d. 공통 속도 상향 보정 없이 사용.',null,'#607087',9);
+  [['노드 수',1,2],['권장 크롤링 d',3,2],['권장 리스팅 d',5,2],['현재보다 추가할 d',7,3],['현재 2d·6.5d의 평균 리드타임',10,3]].forEach(([v,c,w])=>text(41,c,w,v,'#e7edf3',null,9));sheet.setRowHeight(41,38);
+  const additions=v=>v.reallocated?'리스팅→크롤링 '+dayText(v.movedToC)+' / 총 추가 0d':v.addC===null||v.addL===null?'계산 불가':v.addC<=1e-6&&v.addL<=1e-6?'추가 0d':'크롤링 +'+dayText(v.addC)+' / 리스팅 +'+dayText(v.addL);
+  for(let i=0;i<6;i++){const v=lm.rows[i],row=42+i;if(!v){text(row,1,12,'생산성·요청 규모를 확인해야 계산 가능','#ffffff','#9aa7b6',8);continue;}[[v.nodes+'개'+(i===0?' (현재)':' (+'+i+')'),1,2],[dayText(v.crawlD),3,2],[dayText(v.listingD),5,2],[additions(v),7,3],[leadText(v.predictedDays)+(v.predictedDays>lm.target?' (3일 초과)':''),10,3]].forEach(([x,c,w])=>text(row,c,w,x,i%2?'#ffffff':'#eaf0f5'));sheet.setRowHeight(row,28);}
+  text(48,1,12,'오른쪽은 증원 없는 현재 2d·6.5d의 향후 4주 유입분 평균. 왼쪽은 3일 목표·정상 유입·현재 크롤링 공급 회복을 모두 반영한 권장 d. 홀드 요청은 현재 작업 대기에서 제외.',null,'#607087',9);sheet.setRowHeight(48,30);
+  text(49,1,12,!lm.valid?'배정 여유 계산 불가':lm.spareRatio>0?'3일 목표 대비 모형상 배정 여유: 크롤링 '+dayText(lm.spareC)+' / 리스팅 '+dayText(lm.spareL):'현재 대기·유입 기준으로 3일 목표 대비 배정 여유 없음',lm.spareRatio>0?'#e2f0e9':'#fff0dc',null,10);sheet.setRowHeight(49,28);
+  text(50,1,12,'현재 대기와 정상 유입을 나누어 확인','#15364a','#ffffff',11).setFontWeight('bold');
+  text(51,1,12,'크롤링 대기 '+f(sp.pendingVI,'integer')+' VI / 크롤링 완료·미리스팅 '+f(sp.readyVI,'integer')+' VI / 홀드 잔량 '+f(sp.heldVI,'integer')+' VI','#eaf0f5');
+  text(52,1,12,'정상 유입 가정: 10월 관측 '+sp.octNodeCount+'노드 평균 '+f(sp.octPerNodeVI)+' VI/노드/근무일 vs 현재 '+f(sp.forecastPerNodeVI)+' → '+f(sp.normalDemandMultiplier,'ratio')+' 물량 (더 큰 쪽 사용)',null,'#607087',9);sheet.setRowHeight(52,30);
+  text(54,1,12,'크롤링 결과가 리스팅에 공급되는 순서와 주말을 반영한 유한 기간 계산. 후반 평균이 전반보다 계속 늘면 장기적으로도 현재 배정이 부족할 수 있음.',null,'#607087',8);sheet.setRowHeight(54,26);
+  text(55,1,12,'오른쪽 평균은 정확한 미래 실측값이 아닌 예상값. 현재 스냅샷 잔량·평균 요청 크기·관측 VI/d와 균등 유입을 가정. 미확정 물량은 평균으로 추정.',null,'#607087',8);sheet.setRowHeight(55,26);
+  text(56,1,12,current?'현재 노드 예측 전반 평균 '+leadText(current.firstHalfDays)+' → 후반 평균 '+leadText(current.lastHalfDays)+' / 월말 이후 요청도 모두 완료될 때까지 추적':'예측 입력 표본 확인 필요',null,'#607087',9);
+  section(57,'크롤링 공급 검토 — 2d 유지가 충분한가?');
+  text(58,1,12,'크롤링 완료 잔량 '+f(sp.readyVI,'integer')+' VI = 리스팅 '+f(sp.readyDays,'days')+'근무일분 / 크롤링 대기 '+f(sp.pendingVI,'integer')+' VI','#dce9ed',null,10);
+  text(59,1,12,'최근 5근무일 ('+sp.recentFrom.slice(5)+'~'+sp.recentTo.slice(5)+') 크롤링 완료 귀속 '+f(sp.recentVI,'integer')+' VI vs 내부 C 리스팅 '+f(sp.recentListingVI,'integer')+' VI',null,'#33586a',9);
+  text(60,1,12,'2d 크롤링 공급 '+f(sp.crawlCapacity,'integer')+' VI/근무일 / 6.5d 리스팅 관측 속도의 흡수량 '+f(sp.listingCapacity,'integer')+' VI/근무일',null,'#607087',9);
+  text(61,1,12,'정상 유입만 소화하는 크롤링 하한: 12노드 '+dayText(sp.normal12.steadyC)+' / 17노드 '+dayText(sp.normal17.steadyC)+' (3일 목표·대기 회복분은 위 표에 별도 포함)',null,'#33586a',9);sheet.setRowHeight(61,27);
+  const r17=lm.rows.find(v=>v.nodes===17),steady17=sp.normal17.steadyC;
+  const decision=r17?.reallocated?'17노드: 기존 총 8.5d 안에서 리스팅→크롤링 '+dayText(r17.movedToC)+' 재배정 시 3일·공급 목표 추정 (추가 총 0d)':steady17===null?'크롤링 물량/기록일 표본을 확인해야 판단 가능':r17&&r17.normalisedAddC>1e-6?'17노드 정상화 후 3일 목표 크롤링 +'+dayText(r17.normalisedAddC)+' / 현재 대기 회복 포함 +'+dayText(r17.addC)+' 추정 (표 반영)':steady17>p.currentC?'17노드 정상 유입에도 크롤링 +'+dayText(steady17-p.currentC)+' 이상 상시 배정 필요 (실적 기준)':r17&&r17.addC>1e-6?'17노드 정상 유입 하한은 2d 이내지만, 현재 대기·3일 목표로 크롤링 +'+dayText(r17.addC)+' 현재 대기 해소용 추가 추정. 대기 해소 후 재평가':'17노드 기본 유입·3일 목표에서 2d 범위로 추정. 공급 시차·변동을 별도 확인';
+  text(62,1,12,decision,'#e2f0e9','#15364a',10).setFontWeight('bold');sheet.setRowHeight(62,32);
+  const signal=sp.pendingVI===0?'현재 크롤링 대기 0 VI: 크롤링할 일감 부족 가능. 담당 증원만으로 공급을 만들 수 없음':sp.readyDays!==null&&sp.readyDays<1&&sp.recentVI<sp.recentListingVI?'크롤링 대기는 있는데 완료 재고가 1일분 미만이고 최근 공급<소진: 공급 병목 징후. 담당 배정·자료 준비 상태 확인':sp.readyDays!==null&&sp.readyDays>=1?'완료 잔량이 있는데 작업자가 대기하면 실제 배정 가능 여부·품질·노드 권한을 확인':'재고가 적은 원인은 물량·제출 시차·배정을 함께 확인. 현재 상태만으로 일시 현상이라고 단정하지 않음';
+  text(63,1,12,signal,null,'#607087',9);sheet.setRowHeight(63,31);
+  text(64,1,12,'17노드에서 유입 '+f(sp.stress-1,'percent')+' 증가 시 크롤링 하한 '+dayText(sp.normal17.stressC)+' / 현재 2d 대비 +'+dayText(sp.normal17.stressC===null?null:Math.max(0,sp.normal17.stressC-p.currentC)),null,'#607087',9);
+  text(65,1,12,'잔량 스냅샷 '+sp.snapshot+' / VI 추정 '+sp.estimatedTotal+'건·완료수 누락 추정 '+sp.estimatedDone+'건·수량 오류 제외 '+sp.invalid+'건. 크롤링 최근 물량 중 Started At 귀속 추정 '+sp.recentFallback+'건.',null,'#607087',8);sheet.setRowHeight(65,27);
+  text(66,1,12,'리스팅 VI/d도 공급 대기 영향을 받는 실현 실적. 실제 최대 능력을 직접 측정한 값은 아니며, 증원이 공급 부족을 없앤다는 보장은 아님. 미래는 모든 신규 요청을 크롤링하는 가정.',null,'#607087',8);sheet.setRowHeight(66,27);
+  text(67,1,12,'최근 5일 크롤링 세션의 CONFIG 보정 기록 '+f(sp.recentRecordedD,'days')+'d (근무일당 '+f(sp.recentRecordedD/5,'days')+'d) / 계획 입력 2d/일. 전담시간 실측은 아니며 차이가 크면 비율·기록 확인.',null,'#607087',8);sheet.setRowHeight(67,28);
+  text(68,1,12,'크롤링 VI/d 비교: 작업일 연결 11월 '+f(sp.monthlyCrawlRate)+' / 최근 5일 '+f(sp.recentRate)+' (완료 귀속 '+sp.recentRequests+'건, 작업비용 '+dayText(sp.recentD)+'). 최근 완료건의 이전 작업일도 분모에 포함.',null,'#607087',8);sheet.setRowHeight(68,27);
+  text(69,1,12,current?'예측 리드타임 분해: 크롤링 결과가 나올 때까지 '+leadText(current.crawlWaitDays)+' / 그 후 리스팅 대기·작업 '+leadText(current.predictedDays-current.crawlWaitDays):'예측 분해 입력 확인 필요',null,'#33586a',9);sheet.setRowHeight(69,27);
+  text(70,1,12,'재배정안은 기존 총 8.5d 유지·크롤링 가능 4명의 최대 4d 가용을 상한으로 한 0.1d 단위 후보. 실제 전환 가능한 근무비율·담당 자격을 확인한 뒤 배정.',null,'#607087',8);sheet.setRowHeight(70,27);
+  text(71,1,12,current?'모형상 리스팅 대기 분해: 크롤링 결과를 기다린 비중 '+f(current.listingFeedWaitRatio,'percent')+' / 작업 자체가 없던 비중 '+f(current.listingNoWorkRatio,'percent')+' (향후 4주, 실측 대기시간 아님)':'대기 분해 표본 확인 필요',null,'#607087',8);sheet.setRowHeight(71,27);
+  section(72,'04  주간 리스팅 작업 요청 기준 — 크롤링 비중·처리 VI·VI/d');
   const headers=[['주차 · 월요일~일요일',1,4],['작업 요청',5,1],['그중 크롤링',6,1],['요청 비중',7,1],['주간 처리 VI',8,2],['d',10,1],['VI/d',11,2]];
-  headers.forEach(([label,col,width])=>text(61,col,width,label,'#dce9ed',null,8));
+  headers.forEach(([label,col,width])=>text(73,col,width,label,'#dce9ed',null,8));
   const weeks=r.november.weeks,df=(v,style)=>v===null?'—':f(v,style);
-  weeks.forEach((w,i)=>{const row=62+i,label=w.number===0?'전월 연결주 (11/1만)':('W'+w.number+' · '+w.start.slice(5).replace('-','/')+'~'+w.end.slice(5).replace('-','/')+(w.partial?' ('+w.through.slice(5).replace('-','/')+'까지)':''));
+  weeks.forEach((w,i)=>{const row=74+i,label=w.number===0?'전월 연결주 (11/1만)':('W'+w.number+' · '+w.start.slice(5).replace('-','/')+'~'+w.end.slice(5).replace('-','/')+(w.partial?' ('+w.through.slice(5).replace('-','/')+'까지)':''));
     text(row,1,4,label,i%2?'#ffffff':'#eaf0f5',null,9);[[w.requests,5,1,'integer'],[w.crawlRequests,6,1,'integer'],[w.requestShare,7,1,'percent'],[w.vi,8,2,'integer'],[w.d,10,1,'days'],[w.rate,11,2,'']].forEach(([v,col,width,style])=>text(row,col,width,df(v,style),i%2?'#ffffff':'#eaf0f5'));sheet.setRowHeight(row,26);
   });
-  const end=63+weeks.length,n=r.november;
+  const end=75+weeks.length,n=r.november;
   text(end,1,12,n.first&&n.last?'W1→W'+n.last.number+': 요청 크롤링 비중 '+(n.shareChange===null?'—':(n.shareChange*100).toFixed(1)+'%p')+' / VI/d '+df(n.growth,'ratio'):'11월 W1은 11/2부터 집계',null,'#15364a',11).setFontWeight('bold');sheet.setRowHeight(end,26);
   const notes=[
     '9월 '+(r.september.start||'없음')+'부터 ('+r.september.method+'). C/N은 같은 날 혼합일 제외. 전체 C/N은 양쪽 2일 기준 통과 인원 전체의 각각 VI 합계÷각각 d 합계. 개인별 평균·중앙값이 아님.',
-    '3번은 요청 1건당 홀드 제외 평균 7달력일 목표. 실제 완료 요청 평균에 보정한 대기모형으로 노드 상한과 필요 d를 추정. 현재 d 유지 시 평균과 7일 달성용 배정 d를 구분.',
+    '3번은 3달력일 목표. 현재 잔량과 역할별 실제 속도로 향후 4주 유입 요청을 모두 완료할 때까지 추적. 무한기간 평균이나 주간 물량 소요일이 아닌 요청별 완료 예상 평균.',
     '노드 확장은 새 요청을 모두 크롤링하는 가정. 11월 유입 관측 노드 기준으로 노드당 기간 유입량을 계산하며 운영 노드 목록의 확정 정원이 아님. 물량 미확정 요청은 유입 평균으로 추정. 현재 요청 속성은 기준일 스냅샷이 아님.',
     '크롤링 세션이 없으면 요청당 1일×현재 작업자 근무비율을 적용. 세션에서 계산한 값과 합쳐 총 d 하나로 표시. 작업시간이 아닌 근무일 기준 계획값.',
     'W1=11/2~11/8, 이후 월~일 단위. 진행 중 주는 기준일까지. 크롤링 비중=그중 CRAWL_COMPLETED 요청 수÷작업 요청 수. 주간 VI/d=주간 처리 VI÷주간 d. 같은 요청은 여러 날짜·작업자에 걸쳐도 주 내 1건. 주가 바뀌면 다시 셈.',
@@ -298,15 +318,12 @@ function crhCapacity_(parsed,c,o,summary,equity){
   const nodeStaffing=nodes=>{const cf=cPer===null?null:nodes*cPer,lf=lPer===null?null:nodes*lPer;const crawlProcessingDays=stageDays(cf,currentC),listingProcessingDays=stageDays(lf,currentL),processingDays=crawlProcessingDays===null||listingProcessingDays===null?null:Math.max(crawlProcessingDays,listingProcessingDays);return {nodes,crawlers:cf,listers:lf,crawlProcessingDays,listingProcessingDays,processingDays,addC:cf===null||currentC===null?null:Math.max(0,cf-currentC),addL:lf===null||currentL===null?null:Math.max(0,lf-currentL)};};
   const scenarios=Array.from(new Set([rows.length,rows.length+1,...(extra!==null?[rows.length+extra,rows.length+extra+1]:[]),rows.length+3,rows.length+5])).slice(0,4).map(nodeStaffing),nodeSteps=Array.from({length:6},(_,i)=>nodeStaffing(rows.length+i)),boundary=extra!==null&&spareC>=0&&spareL>=0?[nodeStaffing(rows.length+extra),nodeStaffing(rows.length+extra+1)]:[];
   const expansionSteps=limit!==null?Array.from({length:6},(_,i)=>nodeStaffing(limit+i)):nodeSteps;
-  const result={crawlNodeLimit:cCapacity,listingNodeLimit:lCapacity,listingHandledVI:all.vi,listingRequestIds:Array.from(all.requests),incomingVI:volume,target,share,u,workdays,expansionSteps,minListingDays,eligibleListerCount:eligibleListers.size,excludedListerCount:listingDates.size-eligibleListers.size,crawlerHeadcount:o.crawlerHeadcount||null,listerHeadcount:o.listerHeadcount||null,crawlerPerson,listerPerson,hardLimit,average,rates:{crawl:cr,listing:lr,manual:nr},nodeSteps,boundary,rows,totalRequests,nodeDays,perNodeRequests,perNodeVI,cPer,lPer,currentC,currentL,inferredC:o.currentCrawlers===null||o.currentCrawlers===undefined,inferredL:o.currentListers===null||o.currentListers===undefined,limit,extra,overloaded:spareC!==null&&spareL!==null&&(spareC<0||spareL<0),actualC,actualL,batches,scenarios,excludedIncoming:Object.values(parsed.requests).filter(r=>{const d=laDay_(r.start);return !d||d>o.asOf;}).length};
-  result.leadTime=crhLeadTime_(parsed,result,o);return result;
+  const result={crawlNodeLimit:cCapacity,listingNodeLimit:lCapacity,listingHandledVI:all.vi,listingRequestIds:Array.from(all.requests),listingWorkers:Array.from(eligibleListers),incomingVI:volume,target,share,u,workdays,expansionSteps,minListingDays,eligibleListerCount:eligibleListers.size,excludedListerCount:listingDates.size-eligibleListers.size,crawlerHeadcount:o.crawlerHeadcount||null,listerHeadcount:o.listerHeadcount||null,crawlerPerson,listerPerson,hardLimit,average,rates:{crawl:cr,listing:lr,manual:nr},nodeSteps,boundary,rows,totalRequests,nodeDays,perNodeRequests,perNodeVI,cPer,lPer,currentC,currentL,inferredC:o.currentCrawlers===null||o.currentCrawlers===undefined,inferredL:o.currentListers===null||o.currentListers===undefined,limit,extra,overloaded:spareC!==null&&spareL!==null&&(spareC<0||spareL<0),actualC,actualL,batches,scenarios,excludedIncoming:Object.values(parsed.requests).filter(r=>{const d=laDay_(r.start);return !d||d>o.asOf;}).length};
+  result.observedLead=crhObservedLead_(parsed,result,o);result.supply=crhSupply_(parsed,result,c,o);result.leadTime=crhFlowLead_(parsed,result,o);return result;
 }
-// Request-level calendar-day queue model. Calibrated to observed hold-excluded means.
-// Each role is a pooled M/M/1 approximation; its capacity remains measured in d/day.
-function crhLeadTime_(parsed,p,o){
-  const target=o.targetLeadCalendarDays===undefined?7:o.targetLeadCalendarDays;
-  if(!Number.isFinite(target)||target<=0)throw Error('targetLeadCalendarDays는 0보다 커야 합니다.');
-  const calendarDays=Number(o.asOf.slice(8,10)),first='2026-11-01',samples=[],requestScope=Array.isArray(p.listingRequestIds)?new Set(p.listingRequestIds):null;
+// Observed completed-request lead times. Never used to inflate forecast service rates.
+function crhObservedLead_(parsed,p,o){
+  const first='2026-11-01',samples=[],requestScope=Array.isArray(p.listingRequestIds)?new Set(p.listingRequestIds):null;
   let rejected=0,blankNoHold=0;
   Object.values(parsed.requests).forEach(r=>{
     if(requestScope&&!requestScope.has(r.id))return;
@@ -319,7 +336,13 @@ function crhLeadTime_(parsed,p,o){
     if(!laNumber_(hold)||hold<0||hold>elapsed*24+1e-8){rejected++;return;}
     samples.push(Math.max(0,elapsed-hold/24));
   });
-  const observed=samples.length?samples.reduce((a,b)=>a+b,0)/samples.length:null;
+  return {sampleCount:samples.length,observedMean:samples.length?samples.reduce((a,b)=>a+b,0)/samples.length:null,rejected,blankNoHold};
+}
+// Legacy stationary queue reference retained for regression, not called by the report.
+function crhLeadTime_(parsed,p,o){
+  const target=o.targetLeadCalendarDays===undefined?7:o.targetLeadCalendarDays;
+  if(!Number.isFinite(target)||target<=0)throw Error('targetLeadCalendarDays는 0보다 커야 합니다.');
+  const calendarDays=Number(o.asOf.slice(8,10)),stats=crhObservedLead_(parsed,p,o),observed=stats.observedMean,rejected=stats.rejected,blankNoHold=stats.blankNoHold;
   const n=p.rows.length,perNodeArrival=n>0&&calendarDays>0?p.totalRequests/n/calendarDays:null;
   const availability=calendarDays>0?p.workdays/calendarDays:null,share=p.share,average=p.average;
   const listingWork=average>0?(share===0?0:p.rates.listing>0?share*average/p.rates.listing:null):null;
@@ -327,7 +350,7 @@ function crhLeadTime_(parsed,p,o){
   const totalListingWork=listingWork===null||manualWork===null?null:listingWork+manualWork;
   const rawC=share===0?0:average>0&&p.rates.crawl>0?availability*p.rates.crawl/average:null;
   const rawL=totalListingWork>0?availability/totalListingWork:null;
-  const base={target,sampleCount:samples.length,observedMean:observed,rejected,blankNoHold,calendarDays,availability,perNodeArrival,currentNodes:n,currentC:p.currentC,currentL:p.currentL};
+  const base={target,sampleCount:stats.sampleCount,observedMean:observed,rejected,blankNoHold,calendarDays,availability,perNodeArrival,currentNodes:n,currentC:p.currentC,currentL:p.currentL};
   if(!(perNodeArrival>0)||!(rawL>0)||share>0&&!(rawC>0)||p.currentC===null||p.currentL===null)return {...base,valid:false,reason:'유입·요청 크기·역할별 생산성 표본 부족',rows:[],limit:null};
   function wait(nodes,dc,dl,kc,kl){
     if(dc===null||dl===null||dc<0||dl<0)return null;
@@ -398,4 +421,128 @@ function crhLeadTime_(parsed,p,o){
     rawRates:{crawl:rawC,listing:rawL},effectiveRates:{crawl:kc,listing:kl},current,continuousLimit,limit,extraNodes:Math.max(0,limit-n),
     spareC:share===0?p.currentC:spareRatio===null?null:p.currentC*spareRatio,spareL:spareRatio===null?null:p.currentL*spareRatio,spareRatio,
     daysBelowTarget:Number.isFinite(current.predictedDays)?Math.max(0,target-current.predictedDays):0,rows:counts.map(scenario)};
+}
+function crhISOAdd_(day,n){return new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);}
+function crhSupply_(parsed,p,c,o){
+  const snapshot=o.snapshotDay||o.asOf,start=o.forecastStart||crhISOAdd_(o.asOf,1),asOf=o.asOf,first='2026-11-01';
+  const dates=[];for(let day=asOf;dates.length<5;day=crhISOAdd_(day,-1)){if(crhWeekdays_(day,day))dates.unshift(day);}
+  const recent=new Set(dates),latest=new Map(),actualDays=new Map(),daysByRequest=new Map(),monthlyDays=new Map(),recentDays=new Map();
+  (parsed.crawlEvidenceAll||parsed.crawlRecords).filter(s=>s.name!=='silver').forEach(s=>{const old=latest.get(s.id);if(!old||old.day<s.day)latest.set(s.id,s);if(s.day<=asOf){if(!daysByRequest.has(s.id))daysByRequest.set(s.id,[]);daysByRequest.get(s.id).push(s);}if(s.day>=first&&s.day<=asOf){const key=JSON.stringify([s.name,s.day]);actualDays.set(key,{day:s.day,weight:crhWeight_(c,s.name)});}});
+  let recentVI=0,recentRequests=0,recentFallback=0,recentFallbackD=0,recentD=0,monthlyVI=0,monthlyFallbackD=0;const recentDates=new Set();actualDays.forEach(v=>{if(recent.has(v.day)){recentD+=v.weight;recentDates.add(v.day);}});
+  Object.values(parsed.requests).forEach(r=>{if(r.stage!=='CRAWL_COMPLETED'||crhName_(r.creator)==='silver'||(c.external||new Set()).has(crhName_(r.creator)))return;const session=latest.get(r.id),day=session?session.day:laDay_(r.workStart);if(day&&day>=first&&day<=asOf&&laNumber_(r.total)&&r.total>=0){monthlyVI+=r.total;if(session)(daysByRequest.get(r.id)||[]).forEach(d=>monthlyDays.set(JSON.stringify([d.name,d.day]),crhWeight_(c,d.name)));else monthlyFallbackD+=crhWeight_(c,r.creator);}if(recent.has(day)&&session)(daysByRequest.get(r.id)||[]).forEach(d=>recentDays.set(JSON.stringify([d.name,d.day]),crhWeight_(c,d.name)));if(!recent.has(day)||!laNumber_(r.total)||r.total<0)return;recentVI+=r.total;recentRequests++;if(!session){recentFallback++;recentFallbackD+=crhWeight_(c,r.creator);recentDates.add(day);}});
+  const recentRecordedD=recentD;actualDays.forEach((v,key)=>{monthlyDays.set(key,v.weight);if(recent.has(v.day))recentDays.set(key,v.weight);});recentD=Array.from(recentDays.values()).reduce((n,v)=>n+v,0)+recentFallbackD;
+  const monthlyD=Array.from(monthlyDays.values()).reduce((n,v)=>n+v,0)+monthlyFallbackD,monthlyRate=monthlyD>0?monthlyVI/monthlyD:null;
+  const recentRate=recentD>0?recentVI/recentD:null,credibleRecent=recentRate>0&&recentRequests>=3&&recentDates.size>=3&&recentFallback===0;
+  const crawlRate=credibleRecent?recentRate:monthlyRate,listingRate=p.rates.listing,manualRate=p.rates.manual>0?p.rates.manual:listingRate;
+  const recentListingVI=parsed.records.filter(s=>recent.has(s.day)&&s.name!=='silver'&&parsed.requests[s.id]?.stage==='CRAWL_COMPLETED').reduce((n,s)=>n+s.vi,0);
+  const doneByRequest=new Map();parsed.records.forEach(s=>doneByRequest.set(s.id,(doneByRequest.get(s.id)||0)+s.vi));
+  const pending=[],ready=[];let pendingVI=0,readyVI=0,manualVI=0,heldVI=0,estimatedTotal=0,estimatedDone=0,invalid=0;
+  Object.values(parsed.requests).forEach(r=>{
+    const status=String(r.status||'').trim().toUpperCase();if(!status||['DONE','DROP','CANCELLED','CANCELED'].includes(status)||r.type==='2P Lite 전환')return;
+    const requested=laDay_(r.start);if(requested&&requested>snapshot)return;
+    const total=laNumber_(r.total)&&r.total>0?r.total:p.average;if(!(total>0)){invalid++;return;}if(!(laNumber_(r.total)&&r.total>0))estimatedTotal++;
+    const knownDone=laNumber_(r.listingDone)&&r.listingDone>=0,done=knownDone?r.listingDone:Math.max(0,doneByRequest.get(r.id)||0);if(!knownDone)estimatedDone++;
+    if(done>total){invalid++;return;}const remaining=total-done;if(remaining<=0)return;if(status==='ON HOLD'){heldVI+=remaining;return;}
+    const job={id:r.id,listingVI:remaining,order:laNumber_(r.start)?r.start:0};
+    if(r.stage!=='CRAWL_COMPLETED'&&(r.crawlRequired||r.stage.startsWith('CRAWL_'))){pending.push({...job,crawlVI:total});pendingVI+=total;}
+    else{const crawled=r.stage==='CRAWL_COMPLETED';ready.push({...job,crawled});if(crawled)readyVI+=remaining;else manualVI+=remaining;}
+  });
+  pending.sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));ready.sort((a,b)=>a.order-b.order||a.id.localeCompare(b.id));
+  const listingCapacity=listingRate>0?p.currentL*listingRate:null,crawlCapacity=crawlRate>0?p.currentC*crawlRate:null;
+  const operationalNodes=o.currentOperationalNodes===undefined?Math.max(1,p.rows.length):o.currentOperationalNodes;
+  if(!Number.isInteger(operationalNodes)||operationalNodes<1)throw Error('currentOperationalNodes는 1 이상의 정수여야 합니다.');
+  const perNodeVI=p.workdays>0&&p.incomingVI!==null?p.incomingVI/p.workdays/operationalNodes:null;
+  const stress=o.demandStressMultiplier===undefined?1.2:o.demandStressMultiplier;if(!Number.isFinite(stress)||stress<1)throw Error('demandStressMultiplier는 1 이상이어야 합니다.');
+  const readyDays=listingCapacity>0?readyVI/listingCapacity:null;
+  const forecastWorkdays=crhWeekdays_(start,crhISOAdd_(start,(o.forecastCalendarDays||28)-1)),forecastPerNodeVI=forecastWorkdays>0&&p.average>0?p.totalRequests/operationalNodes/Number(asOf.slice(8,10))*(o.forecastCalendarDays||28)*p.average/forecastWorkdays:null;
+  const normal=nodes=>({nodes,incomingVI:forecastPerNodeVI===null?null:nodes*forecastPerNodeVI,steadyC:forecastPerNodeVI!==null&&crawlRate>0?nodes*forecastPerNodeVI*p.share/crawlRate:null,stressC:forecastPerNodeVI!==null&&crawlRate>0?nodes*forecastPerNodeVI*p.share*stress/crawlRate:null});
+  const octNodes=new Set();let octVI=0,octCount=0,octEstimated=0;
+  Object.values(parsed.requests).forEach(r=>{const day=laDay_(r.start);if(!day||day<'2026-10-01'||day>'2026-10-31'||!r.node||r.node==='미지정'||r.type==='2P Lite 전환'||['DROP','CANCELLED','CANCELED'].includes(String(r.status||'').toUpperCase()))return;octNodes.add(r.node.trim().toLowerCase());octCount++;if(laNumber_(r.total)&&r.total>0)octVI+=r.total;else if(p.average>0){octVI+=p.average;octEstimated++;}});
+  const octPerNodeVI=octNodes.size&&octVI>0?octVI/octNodes.size/crhWeekdays_('2026-10-01','2026-10-31'):null;
+  return {octPerNodeVI,octNodeCount:octNodes.size,octCount,octEstimated,snapshot,start,recentFrom:dates[0],recentTo:dates[4],recentVI,recentListingVI,recentRequests,recentFallback,recentD,recentRecordedD,recentRate,crawlRate,monthlyCrawlRate:monthlyRate,monthlyVI,monthlyD,rateSource:credibleRecent?'최근 5근무일 실적':'11월 실적 (최근 표본 부족/귀속 추정)',listingRate,manualRate,manualRateFallback:!(p.rates.manual>0),pending,ready,pendingVI,readyVI,manualVI,heldVI,estimatedTotal,estimatedDone,invalid,operationalNodes,observedNodeLabels:p.rows.length,perNodeVI,forecastPerNodeVI,crawlCapacity,listingCapacity,readyDays,feedCoverage:listingCapacity>0&&crawlCapacity!==null?crawlCapacity/listingCapacity:null,stress,normal12:normal(12),normal17:normal(17)};
+}
+// Add workdays to fractional calendar-day time; weekends have zero capacity.
+function crhAdvanceWork_(time,work,startWeekday){
+  if(!Number.isFinite(time)||!Number.isFinite(work))return Infinity;if(work<=1e-12)return time;
+  let t=time,left=work;
+  while(left>1e-10){
+    const whole=Math.floor(t+1e-12),fraction=Math.max(0,t-whole),weekday=(startWeekday+whole)%7;
+    if(weekday===0||weekday===6){t=whole+(weekday===6?2:1);continue;}
+    if(fraction<1e-10&&left>5){const weeks=Math.floor((left-1e-10)/5);if(weeks>0){t+=weeks*7;left-=weeks*5;continue;}}
+    const available=1-fraction;if(left<=available+1e-10)return t+left;left-=available;t=whole+1;
+  }return t;
+}
+function crhWorkClock_(time,startWeekday){const whole=Math.floor(time),weeks=Math.floor(whole/7);let days=weeks*5;for(let i=weeks*7;i<whole;i++){const w=(startWeekday+i)%7;if(w!==0&&w!==6)days++;}const w=(startWeekday+whole)%7;return days+(w!==0&&w!==6?time-whole:0);}
+function crhFlowLead_(parsed,p,o){
+  const s=p.supply,anchor=p.observedLead||p.stationaryLeadTime||crhObservedLead_(parsed,p,o),target=o.targetLeadCalendarDays===undefined?3:o.targetLeadCalendarDays,horizon=o.forecastCalendarDays===undefined?28:o.forecastCalendarDays;
+  if(!Number.isFinite(target)||target<=0||!Number.isInteger(horizon)||horizon<7||horizon>90)throw Error('리드타임 목표는 양수, forecastCalendarDays는 7~90 정수여야 합니다.');
+  const n=s.operationalNodes,calendarDays=Number(o.asOf.slice(8,10)),arrivalPerNode=calendarDays>0?p.totalRequests/n/calendarDays:null;
+  const base={target,horizon,currentNodes:n,currentC:p.currentC,currentL:p.currentL,sampleCount:anchor.sampleCount,observedMean:anchor.observedMean,calibrated:false,calibrationFactor:1,calibrationFactor:1,snapshot:s.snapshot,forecastStart:s.start};
+  if(!(arrivalPerNode>0)||!(p.average>0)||!(s.listingRate>0)||p.share>0&&!(s.crawlRate>0))return {...base,valid:false,rows:[],limit:null,reason:'유입·생산성 표본 부족'};
+  const weekdayCounts=Array(7).fill(0),weekdayExposure=Array(7).fill(0);
+  for(let day='2026-11-01';day<=o.asOf;day=crhISOAdd_(day,1))weekdayExposure[new Date(day+'T00:00:00Z').getUTCDay()]++;
+  Object.values(parsed.requests).forEach(r=>{const day=laDay_(r.start);if(day&&day>='2026-11-01'&&day<=o.asOf&&r.node&&r.node!=='미지정'&&r.type!=='2P Lite 전환'&&!['DROP','CANCELLED','CANCELED'].includes(String(r.status||'').toUpperCase()))weekdayCounts[new Date(day+'T00:00:00Z').getUTCDay()]++;});
+  const hasWeekdayProfile=weekdayCounts.some(v=>v>0),startDow=new Date(s.start+'T00:00:00Z').getUTCDay(),dayMass=Array.from({length:horizon},(_,i)=>{const w=(startDow+i)%7;return hasWeekdayProfile?weekdayCounts[w]/Math.max(1,weekdayExposure[w])/n:arrivalPerNode;}),forecastMass=dayMass.reduce((a,b)=>a+b,0);
+  const forecastWorkdays=crhWeekdays_(s.start,crhISOAdd_(s.start,horizon-1));s.forecastPerNodeVI=forecastMass*p.average/forecastWorkdays;
+  const normalDemandMultiplier=s.octPerNodeVI>0&&s.forecastPerNodeVI>0?Math.max(1,s.octPerNodeVI/s.forecastPerNodeVI):1;s.normalDemandMultiplier=normalDemandMultiplier;s.normalPerNodeVI=s.forecastPerNodeVI*normalDemandMultiplier;
+  for(const nodes of [12,17]){const row=s['normal'+nodes]||(s['normal'+nodes]={nodes});row.incomingVI=nodes*s.normalPerNodeVI;row.steadyC=p.share===0?0:row.incomingVI*p.share/s.crawlRate;row.stressC=row.steadyC*s.stress;}
+  const startWeekday=new Date(s.start+'T00:00:00Z').getUTCDay(),cache=new Map();
+  const simulate=(nodes,dc,dl,normalised=false)=>{
+    const key=[nodes,dc.toPrecision(12),dl.toPrecision(12),normalised].join('|');if(cache.has(key))return cache.get(key);
+    if(nodes===0)return {mean:null,firstMean:null,lastMean:null,meanWaitForCrawl:null};
+    const expected=nodes*forecastMass*(normalised?normalDemandMultiplier:1),count=Math.max(1,Math.round(expected)),vi=p.average,arrivals=[];
+    let order=0,vc=0,vl=0,t=0,nextArrival=0,completed=0,feedIdle=0,noWorkIdle=0;
+    const cHeap=[],lHeap=[],leads=Array(count),cWait=Array(count),first=[],last=[];
+    function push(heap,item){heap.push(item);let i=heap.length-1;while(i>0){const parent=(i-1)>>1;if(heap[parent].threshold<=item.threshold)break;heap[i]=heap[parent];i=parent;}heap[i]=item;}
+    function pop(heap){const top=heap[0],tail=heap.pop();if(heap.length){let i=0;while(i*2+1<heap.length){let child=i*2+1;if(child+1<heap.length&&heap[child+1].threshold<heap[child].threshold)child++;if(tail.threshold<=heap[child].threshold)break;heap[i]=heap[child];i=child;}heap[i]=tail;}return top;}
+    const list=job=>push(lHeap,{...job,threshold:vl+job.listWork});
+    const crawl=job=>job.crawlWork>0?push(cHeap,{...job,threshold:vc+job.crawlWork}):list({...job,crawlWait:0});
+    if(!normalised){s.pending.forEach(job=>crawl({arrival:0,forecast:false,crawlWork:job.crawlVI/s.crawlRate,listWork:job.listingVI/s.listingRate,order:order++}));s.ready.forEach(job=>list({arrival:0,forecast:false,listWork:job.listingVI/(job.crawled?s.listingRate:s.manualRate),order:order++}));}
+    let arrivalDay=0,cumulative=0;for(let i=0;i<count;i++){const quantile=(i+0.5)*forecastMass/count;while(arrivalDay<horizon-1&&cumulative+dayMass[arrivalDay]<=quantile){cumulative+=dayMass[arrivalDay];arrivalDay++;}const arrival=arrivalDay+(dayMass[arrivalDay]>0?(quantile-cumulative)/dayMass[arrivalDay]:0.5);arrivals.push({arrival,forecast:true,index:i,crawlWork:p.share===0?0:vi*p.share/s.crawlRate,listWork:vi*(p.share/s.listingRate+(1-p.share)/s.manualRate),order:order++});}
+    while(completed<count||t<horizon-1e-10){
+      const ca=cHeap.length&&dc>0?crhAdvanceWork_(t,Math.max(0,cHeap[0].threshold-vc)*cHeap.length/dc,startWeekday):Infinity;
+      const la=lHeap.length&&dl>0?crhAdvanceWork_(t,Math.max(0,lHeap[0].threshold-vl)*lHeap.length/dl,startWeekday):Infinity;
+      const next=Math.min(nextArrival<count?arrivals[nextArrival].arrival:Infinity,ca,la,t<horizon-1e-10?horizon:Infinity);
+      if(!Number.isFinite(next)){for(let i=0;i<count;i++)if(leads[i]===undefined){leads[i]=Infinity;cWait[i]=Infinity;}break;}
+      const work=crhWorkClock_(next,startWeekday)-crhWorkClock_(t,startWeekday),within=crhWorkClock_(Math.min(next,horizon),startWeekday)-crhWorkClock_(Math.min(t,horizon),startWeekday);
+      if(!lHeap.length){if(cHeap.length)feedIdle+=within;else noWorkIdle+=within;}
+      if(cHeap.length)vc+=dc*work/cHeap.length;if(lHeap.length)vl+=dl*work/lHeap.length;if(cHeap.length&&ca===next)vc=Math.max(vc,cHeap[0].threshold);if(lHeap.length&&la===next)vl=Math.max(vl,lHeap[0].threshold);t=next;
+      while(cHeap.length&&cHeap[0].threshold<=vc+1e-8){const job=pop(cHeap);list({...job,crawlWait:t-job.arrival});}
+      while(lHeap.length&&lHeap[0].threshold<=vl+1e-8){const job=pop(lHeap);if(job.forecast&&leads[job.index]===undefined){leads[job.index]=Math.max(0,t-job.arrival);cWait[job.index]=job.crawlWait||0;completed++;}}
+      while(nextArrival<count&&arrivals[nextArrival].arrival<=t+1e-10)crawl(arrivals[nextArrival++]);
+    }
+    for(let i=0;i<count;i++){if(arrivals[i].arrival<horizon/2)first.push(leads[i]);else last.push(leads[i]);}
+    const average=a=>a.length?a.reduce((n,v)=>n+v,0)/a.length:null,workdays=crhWorkClock_(horizon,startWeekday);
+    const result={mean:average(leads),firstMean:average(first),lastMean:average(last),meanWaitForCrawl:average(cWait),expectedRequests:expected,simulatedRequests:count,listingFeedWaitRatio:workdays>0?feedIdle/workdays:null,listingNoWorkRatio:workdays>0?noWorkIdle/workdays:null};cache.set(key,result);return result;
+  };
+  const need=(nodes)=>({crawl:p.share===0?0:nodes*s.forecastPerNodeVI*p.share/s.crawlRate,listing:nodes*s.perNodeVI*(p.share/s.listingRate+(1-p.share)/s.manualRate)});
+  const feedFloor=nodes=>{if(!(s.pendingVI>0)||!(s.readyDays<1)||p.share===0)return 0;const incoming=nodes*forecastMass*p.average,cIncoming=incoming*p.share,listerWork=Math.max(0,p.currentL*forecastWorkdays-(s.manualVI+incoming*(1-p.share))/s.manualRate),cAbsorption=listerWork*s.listingRate,available=s.pendingVI+s.readyVI+cIncoming;return Math.max(0,Math.min(cAbsorption,available)-s.readyVI)/(forecastWorkdays*s.crawlRate);};
+  const stable=(nodes,dc,dl,normalised=false)=>{const w=need(nodes,normalised);return dc+1e-9>=w.crawl&&dl+1e-9>=w.listing;};
+  function allocation(nodes,normalised=false){
+    const w=need(nodes,normalised),supplyFloor=normalised?0:feedFloor(nodes),cf=Math.max(p.currentC,w.crawl*1.001,supplyFloor),lf=Math.max(p.currentL,w.listing*1.001),now=simulate(nodes,p.currentC,p.currentL,normalised);
+    const evaluate=(c,l)=>simulate(nodes,c,l,normalised).mean;
+    if(now.mean<=target&&stable(nodes,p.currentC,p.currentL,normalised)&&supplyFloor<=p.currentC){
+      let lo=Math.max(p.share===0?0:w.crawl/p.currentC,w.listing/p.currentL,(p.currentC>0?supplyFloor/p.currentC:0))*1.001,hi=1;lo=Math.min(lo,1);
+      for(let i=0;i<23;i++){const m=(lo+hi)/2;if(evaluate(p.currentC*m,p.currentL*m)<=target)hi=m;else lo=m;}
+      return {crawl:p.share===0?0:p.currentC*hi,listing:p.currentL*hi};
+    }
+    // Prioritise crawler supply if listing can meet the target when feed is ample.
+    if(evaluate(Math.max(cf,1)*1e6,lf)<=target){let lo=cf,hi=cf;for(let i=0;i<40&&evaluate(hi,lf)>target;i++)hi*=2;for(let i=0;i<24;i++){const m=(lo+hi)/2;if(evaluate(m,lf)<=target)hi=m;else lo=m;}return {crawl:hi,listing:lf};}
+    let lo=1,hi=1;for(let i=0;i<40&&evaluate(cf*hi,lf*hi)>target;i++)hi*=2;
+    for(let i=0;i<23;i++){const m=(lo+hi)/2;if(evaluate(cf*m,lf*m)<=target)hi=m;else lo=m;}
+    let dc=cf*hi,dl=lf*hi;
+    for(let pass=0;pass<2;pass++){let low=cf,high=dc;for(let i=0;i<20;i++){const m=(low+high)/2;if(evaluate(m,dl)<=target)high=m;else low=m;}dc=high;low=lf;high=dl;for(let i=0;i<20;i++){const m=(low+high)/2;if(evaluate(dc,m)<=target)high=m;else low=m;}dl=high;}
+    return {crawl:dc,listing:dl};
+  }
+  function reallocate(nodes,proposed){
+    if(!(o.crawlCapableWorkers>p.currentC)||proposed.crawl<=p.currentC+1e-6)return null;
+    const total=p.currentC+p.currentL,maxC=Math.min(o.crawlCapableWorkers,total-0.1);
+    for(let c=Math.ceil((p.currentC+1e-8)*10)/10;c<=maxC+1e-9;c+=0.1){const dc=Math.round(c*10)/10,dl=total-dc;
+      if(dc>p.currentC&&stable(nodes,dc,dl)&&stable(nodes,dc,dl,true)&&simulate(nodes,dc,dl).mean<=target&&simulate(nodes,dc,dl,true).mean<=target)return {crawl:dc,listing:dl};
+    }return null;
+  }
+  const scenario=nodes=>{const before=simulate(nodes,p.currentC,p.currentL),normalised=simulate(nodes,p.currentC,p.currentL,true),a0=allocation(nodes),a1=allocation(nodes,true),a={crawl:Math.max(a0.crawl,a1.crawl),listing:Math.max(a0.listing,a1.listing)},w=need(nodes,true),reuse=reallocate(nodes,a);if(reuse){a.crawl=reuse.crawl;a.listing=reuse.listing;}return {reallocated:!!reuse,movedToC:reuse?a.crawl-p.currentC:0,totalAddD:Math.max(0,a.crawl+a.listing-p.currentC-p.currentL),normalisedAchievedDays:simulate(nodes,a.crawl,a.listing,true).mean,normalisedCrawlD:a1.crawl,normalisedListingD:a1.listing,normalisedAddC:Math.max(0,a1.crawl-p.currentC),normalisedAddL:Math.max(0,a1.listing-p.currentL),nodes,predictedDays:before.mean,normalisedDays:normalised.mean,firstHalfDays:before.firstMean,lastHalfDays:before.lastMean,crawlWaitDays:before.meanWaitForCrawl,listingFeedWaitRatio:before.listingFeedWaitRatio,listingNoWorkRatio:before.listingNoWorkRatio,crawlD:a.crawl,listingD:a.listing,addC:Math.max(0,a.crawl-p.currentC),addL:Math.max(0,a.listing-p.currentL),achievedDays:simulate(nodes,a.crawl,a.listing).mean,steadyC:w.crawl,steadyL:w.listing,stressC:w.crawl*s.stress,supplyFloorC:feedFloor(nodes),stableCurrent:stable(nodes,p.currentC,p.currentL)};};
+  function nodeLimit(normalised){let lo=0,hi=Math.max(n,1);const fits=count=>stable(count,p.currentC,p.currentL,normalised)&&simulate(count,p.currentC,p.currentL,normalised).mean<=target;for(let i=0;i<30&&fits(hi);i++)hi*=2;while(hi-lo>1){const m=Math.floor((lo+hi)/2);if(fits(m))lo=m;else hi=m;}return lo;}
+  const limit=nodeLimit(false),normalisedLimit=nodeLimit(true),rows=Array.from({length:6},(_,i)=>scenario(n+i)),current=rows[0];
+  return {...base,valid:true,forecastMethod:'finite-calendar-sharing',forecastWorkdays,hasWeekdayProfile,normalDemandMultiplier,calibrationSource:'보정 전 실적·현재 잔량 기반 4주 유입 요청 병렬 처리 추정',current,limit,normalisedLimit,rows,spareC:Math.max(0,p.currentC-current.crawlD),spareL:Math.max(0,p.currentL-current.listingD),spareRatio:Math.max(0,1-(current.crawlD+current.listingD)/(p.currentC+p.currentL)),modelAssumptions:'요일별 관측 유입·평균 요청 VI·업무일 역할별 병렬 균등 처리·미래 홀드 없음'};
 }

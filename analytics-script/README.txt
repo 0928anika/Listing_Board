@@ -1,3 +1,6 @@
+11월 보고 최신: 2번 유지. 3번은 홀드 제외 3달력일 목표, 현재 잔량과 향후 4주 유입 요청의 완료 평균을 수치로 예측.
+크롤링 공급·소진·정상 유입·17노드 확장 검토와 기존 8.5d 내 역할 재배정 반영. LeadershipReport.gs 교체 후 buildNovemberReport 실행. 상세: NOVEMBER-REPORT.md
+
 11월 보고 최신: 2번 유지. 3번은 요청 1건당 홀드 제외 평균 리드타임 7달력일 기준. 실제 평균에 맞춘 대기모형으로 노드 상한·배정 여유·추가 d 추정.
 오른쪽은 현재 2d·6.5d 유지 시 평균 리드타임, 왼쪽 d는 7일 목표 배정. LeadershipReport.gs 교체 후 buildNovemberReport 실행.
 

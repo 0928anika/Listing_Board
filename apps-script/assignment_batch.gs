@@ -473,24 +473,10 @@ function installedRequestAssignmentEditV4(e){
     const result=saveDirectAssignmentEditsV4_(edits),failed=result.results.filter(function(r){return !r.ok&&r.code!=='STALE';}),saved=result.results.filter(function(r){return r.ok;});
     if(failed.length){
       const uncertain=failed.some(function(r){return r.code==='UNKNOWN';});
-      if(!uncertain&&count===1){
-        const current=String(sheet.getRange(start,column).getValue()||''),expected=edits[0].expectedAssignee;
-        if(current===expected){
-          sheet.getRange(start,column).setValue(String(e.oldValue||''));
-        }
-      }
-      spreadsheet.toast((uncertain?'자동분배 저장 결과 확인 필요: ':'자동분배 실패: ')+failed[0].message,'Listing Ops',10);
+      spreadsheet.toast((uncertain?'자동분배 저장 결과 확인 필요: ':'자동분배 실패: ')+failed[0].message+' REQUESTS에 입력한 작업자는 유지됩니다.','Listing Ops',10);
     }else if(saved.length)spreadsheet.toast('남은 VALID·미완료 Task 자동분배가 완료되었습니다.','Listing Ops',5);
   }catch(error){
-    // A single-cell edit can be safely restored before any batch write.  Do
-    // not overwrite a newer value that arrived while this trigger was queued.
-    if(count===1){
-      const current=String(sheet.getRange(start,column).getValue()||''),expected=edits[0].expectedAssignee;
-      if(current===expected){
-        sheet.getRange(start,column).setValue(String(e.oldValue||''));
-      }
-    }
-    spreadsheet.toast('자동분배 실패: '+(error.message||String(error)),'Listing Ops',10);
+    spreadsheet.toast('자동분배 실패: '+(error.message||String(error))+' REQUESTS에 입력한 작업자는 유지됩니다.','Listing Ops',10);
   }
 }
 

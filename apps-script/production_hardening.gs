@@ -58,14 +58,17 @@ function aggregateRequestMetrics_(row,h,m) {
   const status=old===APP_CONFIG.STATUS.DROP||old===APP_CONFIG.STATUS.ON_HOLD?old:old===APP_CONFIG.STATUS.DONE&&finished?APP_CONFIG.STATUS.DONE:
     (m.done3||m.done2||opsValue_(row,h,'Started At')||old===APP_CONFIG.STATUS.ONGOING?APP_CONFIG.STATUS.ONGOING:APP_CONFIG.STATUS.TO_DO);
   const participants=splitWorkersV2_(opsValue_(row,h,'Participants'));m.participants.forEach(function(worker){if(participants.indexOf(worker)<0)participants.push(worker);});
-  const missing=(has3&&m.rawMissing3)||(has2&&m.rawMissing2),currentActive=splitWorkersV2_(opsValue_(row,h,'Active Assignees'));
+  const missing=(has3&&m.rawMissing3)||(has2&&m.rawMissing2),currentActiveValue=opsValue_(row,h,'Active Assignees');
+  const currentActive=splitWorkersV2_(currentActiveValue);
   let allocation=String(opsValue_(row,h,'Allocation Status')||'');
-  // Allocation is Task-authoritative. Active Assignees is only a derived summary,
-  // so cancellation or a cleared summary cell must not imply missing owners.
+  // Allocation Status reflects Task owner coverage independently of the request's entered names.
   if(missing)allocation='분배 필요';
   else if(m.rawTotal>0&&['자동분배됨','수동분배됨'].indexOf(allocation)<0)allocation='수동분배됨';
   const activeWorkers=[];((status===APP_CONFIG.STATUS.DONE||finished)?(old===APP_CONFIG.STATUS.DONE?[currentActive]:[has3?m.valid3:[],has2?m.valid2:[]]):status===APP_CONFIG.STATUS.DROP?[[]]:[has3?m.pending3:[],has2?m.pending2:[]]).forEach(function(list){list.forEach(function(worker){if(activeWorkers.indexOf(worker)<0)activeWorkers.push(worker);});});
-  return {'Total VI':m.total,'3P Completed VI':has3?m.done3:0,'2P Completed VI':has2?m.done2:0,'Completed VI':done,'Active Assignees':activeWorkers.join(', '),
+  // An incomplete Task assignment cannot replace an entered Request assignment.
+  const preserveActive=status!==APP_CONFIG.STATUS.DROP&&currentActive.length&&
+    (!activeWorkers.length||(has3&&m.missing3)||(has2&&m.missing2));
+  return {'Total VI':m.total,'3P Completed VI':has3?m.done3:0,'2P Completed VI':has2?m.done2:0,'Completed VI':done,'Active Assignees':preserveActive?currentActiveValue:activeWorkers.join(', '),
     'Progress':m.total?done/m.total:0,'Status':status,'Participants':participants.join(', '),'Allocation Status':allocation};
 }
 // Patch only owned fields, coalescing contiguous rows. Never rewrite whole records.

@@ -1,20 +1,20 @@
-/** Standalone counterfactual. No hours, triggers, source writes or changes to the 3P report. */
-const NOVEMBER_2P_REPORT_OPTIONS={minWorkerDays:5,minTwoPDays:2,minFitDays:12,minPureDays:3,bootstrapRuns:200,seed:20261202};
+/** 2P operating scenario in the existing November dashboard layout. */
+const NOVEMBER_2P_REPORT_OPTIONS={mixedTwoPShare:0.5,noTwoPRateMultiplier:2,referenceVIperD:1000,referenceRequestVI:500,slowFactor:0.8,fastFactor:1.2};
 function buildNovember2PReport(){
-  const ss=SpreadsheetApp.getActiveSpreadsheet(),c=laConfig_(ss),o=Object.assign({},CRAWLER_HUB_REPORT_OPTIONS,NOVEMBER_2P_REPORT_OPTIONS);
-  const lock=LockService.getDocumentLock();if(!lock.tryLock(1000))throw Error('다른 분석 실행이 끝난 후 다시 실행하세요.');
-  try{const report=p2rBuild_(laRead_(c.id),c,o);p2rRender_(ss,report);console.log(JSON.stringify({report:'11월 보고_2p',period:[report.start,report.end],quality:report.quality,model:report.model.diagnostics,estimatedRate:report.model.rate,range:[report.model.low,report.model.high],coverage:report.model.coverage}));}finally{lock.releaseLock();}
+  const ss=SpreadsheetApp.getActiveSpreadsheet(),c=laConfig_(ss),o=Object.assign({},CRAWLER_HUB_REPORT_OPTIONS,NOVEMBER_2P_REPORT_OPTIONS),lock=LockService.getDocumentLock();
+  if(!lock.tryLock(1000))throw Error('다른 분석 실행이 끝난 후 다시 실행하세요.');
+  try{const r=p2rBuild_(laRead_(c.id),c,o);p2rRender_(ss,r);console.log(JSON.stringify({report:'11월 보고_2p',asOf:r.asOf,rate:r.months['2026-11'].rate,capacity:r.capacity,assumptions:r.options,quality:r.quality}));}finally{lock.releaseLock();}
 }
 function p2rName_(v){return String(v||'').trim().toLowerCase();}
 function p2rSum_(xs,fn){return xs.reduce((n,x)=>n+fn(x),0);}
-function p2rMean_(xs){return xs.length?p2rSum_(xs,x=>x)/xs.length:null;}
-function p2rQuantile_(xs,q){const a=xs.filter(Number.isFinite).slice().sort((x,y)=>x-y);if(!a.length)return null;const n=(a.length-1)*q,i=Math.floor(n);return a[i]+(a[Math.min(i+1,a.length-1)]-a[i])*(n-i);}
+function p2rMean_(xs){return xs.length?p2rSum_(xs,x=>x)/xs.length:0;}
+function p2rMedian_(xs){const a=xs.filter(v=>Number.isFinite(v)&&v>0).slice().sort((a,b)=>a-b),n=a.length;return n?(a[Math.floor((n-1)/2)]+a[Math.floor(n/2)])/2:0;}
 function p2rRead_(data,c,o){
-  const end=o.asOf,start='2026-11-01';if(!/^2026-11-(0[1-9]|[12]\d|30)$/.test(end))throw Error('asOf는 기존 11월 보고와 같은 2026-11-DD여야 합니다.');
+  const end=o.asOf,start='2026-09-01';if(!/^2026-11-(0[1-9]|[12]\d|30)$/.test(end))throw Error('asOf는 기존 11월 보고와 같은 2026-11-DD여야 합니다.');
   const rt=laTable_(data.REQUESTS,['Request ID','Node','Requested At','Total VI','Request Type','Status'],'REQUESTS'),requests=new Map(),incoming=[];
   const quality={unknownVI:0,estimatedVI:0,unknownType:0,unknownDate:0,invalidVI:0,invalidDays:0,unmappedSessions:0,active:0,missingWeight:new Set(),missingArchive:!data.LONG_TERM_SESSIONS,excludedWorkers:new Set(),negativeDays:0,crawlDays:0,weekendVI:0};
-  rt.rows.forEach(r=>{const v=n=>r[rt.h[n]],id=String(v('Request ID')||'').trim();if(!id)return;if(requests.has(id))throw Error('중복 Request ID: '+id);const q={id,node:String(v('Node')||'미지정').trim(),day:laDay_(v('Requested At')),vi:v('Total VI'),type:String(v('Request Type')||'').trim(),status:String(v('Status')||'').trim().toUpperCase()};requests.set(id,q);if(q.day>=start&&q.day<=end&&!['DROP','CANCELLED','CANCELED'].includes(q.status))incoming.push(q);});
-  const known=incoming.filter(q=>laNumber_(q.vi)&&q.vi>0),average=p2rMean_(known.map(q=>q.vi));
+  rt.rows.forEach(r=>{const v=n=>r[rt.h[n]],id=String(v('Request ID')||'').trim();if(!id)return;if(requests.has(id))throw Error('중복 Request ID: '+id);const q={id,node:String(v('Node')||'미지정').trim(),day:laDay_(v('Requested At')),vi:v('Total VI'),done2:v('2P Completed VI'),type:String(v('Request Type')||'').trim(),status:String(v('Status')||'').trim().toUpperCase()};requests.set(id,q);if(q.day>=start&&q.day<=end&&!['DROP','CANCELLED','CANCELED'].includes(q.status))incoming.push(q);});
+  const known=incoming.filter(q=>laNumber_(q.vi)&&q.vi>0),average=p2rMean_(known.map(q=>q.vi))||o.referenceRequestVI;
   incoming.forEach(q=>{q.estimated=!(laNumber_(q.vi)&&q.vi>0);if(q.estimated){quality.unknownVI++;q.vi=average;if(average!==null)quality.estimatedVI++;}q.f3=q.type==='2P Lite 전환'?0:['3P Listing','3P Listing 후 2P Lite 전환'].includes(q.type)?1:null;q.f2=q.type==='3P Listing'?0:['2P Lite 전환','3P Listing 후 2P Lite 전환'].includes(q.type)?1:null;if(q.f3===null)quality.unknownType++;});
   const records=[],days=new Map(),crawlDays=new Set(),raw=new Set(),ids=new Set(),aggregateIds=new Set();
   const excluded=name=>name==='silver'||(c.external||new Set()).has(name),weight=name=>{if(!Object.prototype.hasOwnProperty.call(c.weights||{},name))quality.missingWeight.add(name);const w=Object.prototype.hasOwnProperty.call(c.weights||{},name)?c.weights[name]:1;if(!Number.isFinite(w)||w<=0||w>1)throw Error('CONFIG 근무비율 오류: '+name);return w;};
@@ -34,98 +34,104 @@ function p2rRead_(data,c,o){
   quality.missingWeight=Array.from(quality.missingWeight);quality.excludedWorkers=Array.from(quality.excludedWorkers);
   return {start,end,requests,incoming,records,days:Array.from(days.values()),quality,average};
 }
-// Within-worker fixed effects: 2P VI/d = worker intercept - common trade-off * 3P VI/d.
-function p2rFit_(groups,minFitDays){
-  let xx=0,xy=0,yy=0,n=0;const means=new Map();groups.forEach((rows,name)=>{if(!rows.length)return;const x=p2rMean_(rows.map(d=>d.x)),y=p2rMean_(rows.map(d=>d.y));means.set(name,{x,y,n:rows.length});n+=rows.length;rows.forEach(d=>{xx+=d.weight*(d.x-x)*(d.x-x);xy+=d.weight*(d.x-x)*(d.y-y);yy+=d.weight*(d.y-y)*(d.y-y);});});
-  const slope=xx>1e-9?xy/xx:null,valid=n>=minFitDays&&slope!==null&&slope< -1e-9;
-  return {valid,b:valid?-slope:null,slope,n,workers:means.size,withinR2:xx>0&&yy>0?xy*xy/(xx*yy):null,means,reason:n<minFitDays?'표본일 부족':xx<=1e-9?'작업자 내 3P 물량 변화 없음':!valid?'3P 증가 시 2P 감소 관계가 확인되지 않음':'음의 관계 확인'};
+
+function p2rBenchmark_(days,o){
+  const valid=days.filter(d=>!d.invalid&&!d.crawl&&d.v2>=0&&d.v3>=0),pure=valid.filter(d=>d.v2>0&&d.v3===0),mixed=valid.filter(d=>d.v2>0&&d.v3>0);
+  if(pure.length)return {rate:p2rMedian_(pure.map(d=>d.v2/d.weight)),source:'2P 단독일',n:pure.length};
+  if(mixed.length)return {rate:p2rMedian_(mixed.map(d=>d.v2/d.weight/o.mixedTwoPShare)),source:'병행 2P '+Math.round(o.mixedTwoPShare*100)+'% 가정',n:mixed.length};
+  return {rate:0,source:'2P 기록 없음',n:0};
 }
-function p2rModel_(days,o){
-  const workers=new Map();days.forEach(d=>{if(!workers.has(d.name))workers.set(d.name,{name:d.name,worker:d.worker,weight:d.weight,days:[],v3:0,v2:0});const w=workers.get(d.name);w.days.push(d);w.v3+=d.v3;w.v2+=d.v2;});
-  const groups=new Map();workers.forEach(w=>{w.samples=w.days.filter(d=>!d.invalid&&!d.crawl&&d.v3>=0&&d.v2>=0).map(d=>({x:d.v3/d.weight,y:d.v2/d.weight,weight:d.weight,week:laWeek_(d.day),pure:d.v3===0&&(d.has2||d.v2>0)}));w.twoDays=w.samples.filter(d=>d.y>0).length;w.eligible=w.days.length>=o.minWorkerDays;w.pure=w.samples.filter(d=>d.pure);if(w.eligible&&w.twoDays>=o.minTwoPDays)groups.set(w.name,w.samples);});
-  const fit=p2rFit_(groups,o.minFitDays),estimates=[];
-  workers.forEach(w=>{const m=fit.means.get(w.name);w.estimate=null;w.method='산출 제외';w.reason=!w.eligible?'최소 '+o.minWorkerDays+'기록일 미달':w.twoDays<o.minTwoPDays?'2P 실적일 부족':fit.reason;
-    if(w.eligible&&w.twoDays>=o.minTwoPDays&&fit.valid&&m){const a=m.y+fit.b*m.x;if(a>0){w.estimate=a;w.method='3P=0 추정';w.reason='작업자별 기준값 + 공통 작업량 교환계수';}}
-    if(w.estimate===null&&w.eligible&&w.pure.length>=o.minPureDays){w.estimate=p2rMean_(w.pure.map(d=>d.y));w.method='2P 단독일 평균';w.reason='음의 관계 미확인: 단독 작업일 표본으로 대체';}
-    w.low=null;w.high=null;if(w.estimate!==null)estimates.push(w);
-  });
-  let seed=o.seed>>>0;const rand=()=>{seed=(1664525*seed+1013904223)>>>0;return seed/4294967296;},draws=new Map(estimates.map(w=>[w.name,[]])),teamDraws=[];
-  for(let b=0;b<o.bootstrapRuns;b++){
-    const sampled=new Map();groups.forEach((rows,name)=>{const blocks=new Map();rows.forEach(d=>{if(!blocks.has(d.week))blocks.set(d.week,[]);blocks.get(d.week).push(d);});const weeks=Array.from(blocks.values()),out=[];for(let k=0;k<weeks.length;k++)out.push(...weeks[Math.floor(rand()*weeks.length)]);sampled.set(name,out);});
-    const f=p2rFit_(sampled,o.minFitDays),values=[];estimates.forEach(w=>{let a=null;const rows=sampled.get(w.name)||[],m=f.means.get(w.name);if(w.method==='3P=0 추정'&&f.valid&&m)a=m.y+f.b*m.x;else if(w.method==='2P 단독일 평균'){const pure=rows.filter(d=>d.pure);a=p2rMean_(pure.map(d=>d.y));}if(a>0&&Number.isFinite(a)){draws.get(w.name).push(a);values.push({a,weight:w.weight});}});
-    if(values.length===estimates.length&&values.length)teamDraws.push(p2rSum_(values,v=>v.a*v.weight)/p2rSum_(values,v=>v.weight));
-  }
-  estimates.forEach(w=>{const a=draws.get(w.name);w.bootstrapValid=a.length;if(a.length>=Math.ceil(o.bootstrapRuns*0.7)){w.low=p2rQuantile_(a,0.1);w.high=p2rQuantile_(a,0.9);}w.confidence=w.samples.length>=12&&w.pure.length>=3&&w.low!==null&&w.high/w.low<=2?'보통':'낮음';});
-  const eligible=Array.from(workers.values()).filter(w=>w.eligible),weight=p2rSum_(estimates,w=>w.weight),rate=weight>0?p2rSum_(estimates,w=>w.estimate*w.weight)/weight:null,low=teamDraws.length>=o.bootstrapRuns*0.7?p2rQuantile_(teamDraws,0.1):null,high=teamDraws.length>=o.bootstrapRuns*0.7?p2rQuantile_(teamDraws,0.9):null;
-  return {workers:Array.from(workers.values()).sort((a,b)=>a.worker.localeCompare(b.worker)),estimates,rate,low,high,median:p2rQuantile_(estimates.map(w=>w.estimate),0.5),mean:p2rMean_(estimates.map(w=>w.estimate)),eligible:eligible.length,coverage:p2rSum_(eligible,w=>w.weight)>0?weight/p2rSum_(eligible,w=>w.weight):0,fit,diagnostics:{method:fit.valid?'작업자 고정효과 회귀':'2P 단독일 표본 대체',slope:fit.slope,tradeoff:fit.b,withinR2:fit.withinR2,fitDays:fit.n,fitWorkers:fit.workers,bootstrapValid:teamDraws.length,bootstrapRuns:o.bootstrapRuns,reason:fit.reason},confidence:estimates.length>=3&&low!==null&&p2rSum_(estimates,w=>w.pure.length)>=3&&(!fit.valid||fit.withinR2>=0.2)&&weight>=0.8*p2rSum_(eligible,w=>w.weight)?'보통':'낮음'};
+function p2rEstimate_(own,monthDays,allDays,o){
+  for(const [list,label] of [[own,'개인'],[monthDays,'해당 월 공통'],[allDays,'전체 기간 공통']]){const b=p2rBenchmark_(list,o);if(b.rate>0)return {...b,source:label+' '+b.source};}
+  const r3=p2rMedian_(allDays.filter(d=>!d.invalid&&d.v3>0).map(d=>d.v3/d.weight));
+  return r3>0?{rate:r3*o.noTwoPRateMultiplier,source:'2P 미기록 · 3P 속도×'+o.noTwoPRateMultiplier+' 가정',n:0}:{rate:o.referenceVIperD,source:'기록 없음 · 입력 기준 '+o.referenceVIperD+' VI/d 가정',n:0};
+}
+// A finite, single-stage FIFO planning scenario. It is not an observed lead time.
+function p2rLead_(incoming,rate,crew,average,backlog,start,horizon){
+  if(incoming<=0)return 0;const cap=rate*crew,count=Math.max(1,Math.round(incoming*horizon/average)),samples=Math.min(1000,count),dow=new Date(start+'T00:00:00Z').getUTCDay(),spacing=horizon/count,service=incoming*horizon/count/cap,initial=backlog/cap;
+  let sum=0;for(let j=0;j<samples;j++){const i=Math.floor((j+0.5)*count/samples),arrival=(i+0.5)*spacing,finish=Math.max(initial+(i+1)*service,arrival+service,0.5*spacing+(i+1)*service);sum+=crhAdvanceWork_(0,finish,dow)-crhAdvanceWork_(0,arrival,dow);}return sum/samples;
 }
 function p2rBuild_(data,c,options){
-  const o=Object.assign({asOf:'2026-11-27',currentListers:6.5,currentOperationalNodes:12},NOVEMBER_2P_REPORT_OPTIONS,options);
-  ['minWorkerDays','minTwoPDays','minFitDays','minPureDays','bootstrapRuns'].forEach(k=>{if(!Number.isInteger(o[k])||o[k]<1)throw Error(k+'는 양의 정수여야 합니다.');});if(!Number.isFinite(o.currentListers)||o.currentListers<=0)throw Error('currentListers는 양수여야 합니다.');
-  const parsed=p2rRead_(data,c,o),workdays=crhWeekdays_(parsed.start,parsed.end),monthDays=crhWeekdays_('2026-11-01','2026-11-30'),model=p2rModel_(parsed.days,o),nodes=new Map();
-  const node=name=>{if(!nodes.has(name))nodes.set(name,{name,incomingVI:0,unknownVI:0,estimatedVI:0,requests:0,dailyIncoming:new Map(),v3:0,v2:0,observedD:0,workDates:new Set(),i3:0,i2:0,unknownType:0});return nodes.get(name);};
-  parsed.incoming.forEach(q=>{const g=node(q.node);g.requests++;if(q.estimated)g.estimatedVI++;if(q.vi===null){g.unknownVI++;return;}g.incomingVI+=q.vi;g.dailyIncoming.set(q.day,(g.dailyIncoming.get(q.day)||0)+q.vi);if(q.f3===null)g.unknownType++;else{g.i3+=q.vi*q.f3;g.i2+=q.vi*q.f2;}if(!crhWeekdays_(q.day,q.day))parsed.quality.weekendVI+=q.vi;});
-  // A worker/day is counted once. Node allocation is a transparent VI-share proxy, never recorded time.
-  parsed.days.forEach(d=>{const total=p2rSum_(Array.from(d.nodes.values()),v=>Math.max(0,v.v3)+Math.max(0,v.v2));d.nodes.forEach((v,name)=>{const g=node(name),share=total>0?(Math.max(0,v.v3)+Math.max(0,v.v2))/total:1/d.nodes.size;g.observedD+=d.weight*share;g.workDates.add(d.day);g.v3+=v.v3;g.v2+=v.v2;});});
-  const observedD=p2rSum_(parsed.days,d=>d.weight),observedHC=observedD/workdays,rate=model.rate,capacity=rate===null?null:rate*o.currentListers;
-  const complete=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&b>0?a/b:null;
-  const rows=Array.from(nodes.values()).map(g=>{const incoming=g.unknownVI?null:g.incomingVI,avg=incoming===null?null:incoming/workdays,peak=incoming===null?null:Math.max(0,...g.dailyIncoming.values()),assignedHC=observedD>0?o.currentListers*g.observedD/observedD:null,required=complete(avg,rate),peakHC=complete(peak,rate),cap=rate!==null&&assignedHC!==null?rate*assignedHC:null,oldHC=model.fit.valid&&!g.unknownType&&!g.unknownVI?complete((g.i3*model.fit.b+g.i2)/workdays,rate):null;return {...g,avg,peak,observedHC:g.observedD/workdays,assignedHC,required,peakHC,requiredLow:complete(avg,model.high),requiredHigh:complete(avg,model.low),capacity:cap,spare:cap!==null&&avg!==null?cap-avg:null,coverage:complete(cap,avg),difference:required!==null&&assignedHC!==null?required-assignedHC:null,oldHC,saved:oldHC!==null&&required!==null?oldHC-required:null,reduction:oldHC>0&&required!==null?1-required/oldHC:null};}).sort((a,b)=>(b.avg||0)-(a.avg||0)||a.name.localeCompare(b.name));
-  const totalVI=rows.some(g=>g.unknownVI)?null:p2rSum_(rows,g=>g.incomingVI),avg=totalVI===null?null:totalVI/workdays,arrivalDays=new Map();parsed.incoming.forEach(q=>{if(q.vi!==null)arrivalDays.set(q.day,(arrivalDays.get(q.day)||0)+q.vi);});const peak=totalVI===null?null:Math.max(0,...arrivalDays.values()),oldHC=rows.some(g=>g.oldHC===null)?null:p2rSum_(rows,g=>g.oldHC),required=complete(avg,rate);
-  const v3=p2rSum_(parsed.days,d=>d.v3),v2=p2rSum_(parsed.days,d=>d.v2),measured2=v2/workdays,oldDaily=model.fit.valid&&rate!==null?o.currentListers*rate/(1+model.fit.b):null;
-  const estimatedWeights=p2rSum_(model.estimates,w=>w.weight),matchedObservedRate=estimatedWeights>0?p2rSum_(model.estimates,w=>w.v2/w.days.length)/estimatedWeights:null,matchedGrowth=matchedObservedRate>0&&rate!==null?rate/matchedObservedRate-1:null;
-  const total={name:'전체',incomingVI:totalVI,avg,peak,requests:parsed.incoming.length,v3,v2,avg3:v3/workdays,avg2:measured2,observedD,observedHC,assignedHC:o.currentListers,required,peakHC:complete(peak,rate),requiredLow:complete(avg,model.high),requiredHigh:complete(avg,model.low),capacity,spare:capacity!==null&&avg!==null?capacity-avg:null,coverage:complete(capacity,avg),difference:required===null?null:required-o.currentListers,oldHC,saved:oldHC!==null&&required!==null?oldHC-required:null,reduction:oldHC>0&&required!==null?1-required/oldHC:null};
-  return {start:parsed.start,end:parsed.end,options:o,workdays,monthDays,model,matchedObservedRate,matchedGrowth,nodes:rows,total,quality:parsed.quality,periodCapacity:capacity===null?null:capacity*workdays,monthCapacity:capacity===null?null:capacity*monthDays,capacityLow:model.low===null?null:model.low*o.currentListers,capacityHigh:model.high===null?null:model.high*o.currentListers,growth:measured2>0&&capacity!==null?capacity/measured2-1:null,oldDaily,fullBothRequired:model.fit.valid?complete(avg*(1+model.fit.b),rate):null,parsed};
+  const o=Object.assign({asOf:'2026-11-27',septemberStart:'AUTO',currentListers:6.5,currentOperationalNodes:12,targetLeadCalendarDays:3},NOVEMBER_2P_REPORT_OPTIONS,options);
+  for(const key of ['mixedTwoPShare','noTwoPRateMultiplier','referenceVIperD','referenceRequestVI','slowFactor','fastFactor','currentListers','currentOperationalNodes','targetLeadCalendarDays'])if(!Number.isFinite(o[key])||o[key]<=0)throw Error(key+'는 양수여야 합니다.');if(o.mixedTwoPShare>1||o.slowFactor>1||o.fastFactor<1||!Number.isInteger(o.currentOperationalNodes))throw Error('비율 또는 노드 수 설정 오류');
+  const parsed=p2rRead_(data,c,o),sep=crhSeptemberWindow_(parsed.records.map(s=>({...s})),o.septemberStart),inside=d=>d.slice(0,7)!=='2026-09'||(sep.start&&d>=sep.start);
+  const days=parsed.days.filter(d=>inside(d.day)),requests=parsed.incoming.filter(q=>inside(q.day)),names=new Map();days.forEach(d=>names.set(d.name,{name:d.name,worker:d.worker,weight:d.weight}));
+  const months={},keys=['2026-09','2026-10','2026-11'];
+  for(const m of keys){const md=days.filter(d=>d.day.slice(0,7)===m),rs=requests.filter(q=>q.day.slice(0,7)===m),start=m==='2026-09'?(sep.start||m+'-01'):m+'-01',end=m==='2026-11'?o.asOf:m==='2026-09'?'2026-09-30':'2026-10-31',wd=crhWeekdays_(start,end),workers=new Map();
+    const active=Array.from(names.values()).filter(w=>md.some(d=>d.name===w.name)),composition=active.length?active:Array.from(names.values());
+    for(const w of composition){const own=md.filter(d=>d.name===w.name),estimate=p2rEstimate_(own,md,days,o);workers.set(w.name,{...w,...estimate,days:own.length,d:p2rSum_(own,d=>d.weight),vi2:p2rSum_(own,d=>d.v2),vi3:p2rSum_(own,d=>d.v3)});}
+    const estimates=Array.from(workers.values()),weight=p2rSum_(estimates,w=>w.weight),rate=weight>0?p2rSum_(estimates,w=>w.rate*w.weight)/weight:p2rEstimate_([],md,days,o).rate,d=p2rSum_(md,d=>d.weight),d2=p2rSum_(md.filter(d=>d.has2),d=>d.weight),vi2=p2rSum_(md,d=>d.v2),vi3=p2rSum_(md,d=>d.v3),incoming=p2rSum_(rs,q=>q.vi||0);
+    months[m]={m,start,end,workdays:wd,workers,days:md,rate,capacity:rate*o.currentListers,periodVI:rate*o.currentListers*wd,d,d2,vi2,vi3,observedRate:d2>0?vi2/d2:0,requests:new Set(parsed.records.filter(s=>s.day>=start&&s.day<=end&&s.stage==='2P').map(s=>s.id)).size,incoming,incomingPerDay:wd>0?incoming/wd:0};
+  }
+  const nov=months['2026-11'],oct=months['2026-10'],people=Array.from(nov.workers.values()).map(w=>{const before=oct.workers.get(w.name)||{...w,...p2rEstimate_([],oct.days,days,o)};return {...w,before:before.rate,after:w.rate,ratio:w.rate/before.rate};}).sort((a,b)=>a.before-b.before||a.name.localeCompare(b.name));
+  const split=Math.ceil(people.length/2),lower=people.slice(0,split),upper=people.slice(split),pooled=(xs,key)=>xs.length?p2rSum_(xs,w=>w[key]*w.weight)/p2rSum_(xs,w=>w.weight):nov.rate,lowBefore=pooled(lower,'before'),lowAfter=pooled(lower,'after'),highBefore=pooled(upper,'before'),highAfter=pooled(upper,'after');
+  const equity={people,lower,upper,lowBefore,lowAfter,highBefore,highAfter,gapBefore:highBefore/lowBefore,gapAfter:highAfter/lowAfter,lowChange:lowAfter/lowBefore,highChange:highAfter/highBefore,rows:people.slice().sort((a,b)=>b.after-a.after).slice(0,5)};
+  const sizes=Array.from(parsed.requests.values()).filter(q=>laNumber_(q.vi)&&q.vi>0).map(q=>q.vi),average=p2rMean_(sizes)||o.referenceRequestVI;
+  let backlog=0,backlogCount=0,unknownBacklog=0;parsed.requests.forEach(q=>{if(!q.day||q.day>o.asOf||['DONE','DROP','CANCELLED','CANCELED','ON HOLD'].includes(q.status))return;const total=laNumber_(q.vi)&&q.vi>0?q.vi:average,done=laNumber_(q.done2)&&q.done2>=0?q.done2:0,remaining=Math.max(0,total-done);if(!laNumber_(q.vi)||!laNumber_(q.done2))unknownBacklog++;if(remaining>0){backlog+=remaining;backlogCount++;}});
+  const perNode=nov.incomingPerDay/o.currentOperationalNodes,start=crhISOAdd_(o.asOf,1),horizon=20,target=o.targetLeadCalendarDays;
+  const lead=(n,crew)=>p2rLead_(n*perNode,nov.rate,crew,average,backlog,start,horizon);
+  const needed=n=>{const incoming=n*perNode;if(incoming===0)return 0;let lo=Math.max(0.001,incoming/nov.rate),hi=Math.max(lo,o.currentListers);for(let i=0;i<40&&lead(n,hi)>target;i++)hi*=2;for(let i=0;i<22;i++){const mid=(lo+hi)/2;if(lead(n,mid)<=target)hi=mid;else lo=mid;}return hi;};
+  const scenarios=Array.from({length:6},(_,i)=>{const nodes=o.currentOperationalNodes+i,incoming=nodes*perNode,required=needed(nodes);return {nodes,incoming,required,add:Math.max(0,required-o.currentListers),predicted:lead(nodes,o.currentListers),goalLead:required>0?lead(nodes,required):0,idle:Math.max(0,o.currentListers-incoming/nov.rate),growing:Math.max(0,incoming-nov.capacity),utilization:incoming/nov.capacity,slowCapacity:nov.capacity*o.slowFactor,slowNeed:incoming/(nov.rate*o.slowFactor)};});
+  let limit=0;if(perNode>0){let lo=0,hi=Math.max(o.currentOperationalNodes,Math.ceil(nov.capacity/perNode)+1);while(hi-lo>1){const mid=Math.floor((lo+hi)/2);if(mid*perNode<=nov.capacity&&lead(mid,o.currentListers)<=target)lo=mid;else hi=mid;}limit=lo;}
+  const weeks=[];for(let startDay='2026-10-26',number=0;startDay<=o.asOf;startDay=crhISOAdd_(startDay,7),number++){const from=startDay<'2026-11-01'?'2026-11-01':startDay,to=[crhISOAdd_(startDay,6),o.asOf].sort()[0],list=nov.days.filter(d=>d.day>=from&&d.day<=to),bench=p2rEstimate_(list,list,days,o),wd=crhWeekdays_(from,to),d2=p2rSum_(list.filter(d=>d.has2),d=>d.weight),vi=p2rSum_(list,d=>d.v2);weeks.push({number,from,to,vi,d2,observed:d2>0?vi/d2:0,rate:bench.rate,capacity:bench.rate*o.currentListers,periodVI:bench.rate*o.currentListers*wd,requests:new Set(parsed.records.filter(s=>s.stage==='2P'&&s.day>=from&&s.day<=to).map(s=>s.id)).size});}
+  return {asOf:o.asOf,options:o,september:sep,months,equity,average,averageAssumed:!sizes.length,backlog,backlogCount,unknownBacklog,perNode,scenarios,limit,capacity:nov.capacity,weeks,quality:parsed.quality};
 }
 function p2rRender_(ss,r){
-  const name='11월 보고_2p';let sheet=ss.getSheetByName(name);if(sheet){const title=String(sheet.getRange('A1').getValue()||'');if(title&&title!=='11월 보고_2p | 2P 전담 운영 분석')throw Error('동명 시트의 수기 내용을 보호하기 위해 중단: '+name);}else sheet=ss.insertSheet(name);
-  const grid=[],merges=[],styles=[],headerRows=[];let row=0;const cols=16,navy='#15364a',pale='#eaf0f5';
-  const next=()=>{grid.push(Array(cols).fill(''));return ++row;},cell=(y,x,w,value,format,color,bold)=>{grid[y-1][x-1]=value===null||value===undefined?'산출 불가':typeof value==='string'&&/^[=+@]/.test(value)?"'"+value:value;if(w>1)merges.push([y,x,1,w]);styles.push({y,x,w,format,color,bold});};
-  const line=(value,color,size)=>{const y=next();cell(y,1,cols,value,null,color,false);styles[styles.length-1].size=size||10;return y;};
-  const section=title=>{next();line(title,navy,12);};
-  const fmt={vi:'#,##0;[Red]-#,##0;0',d:'0.00;[Red]-0.00;0',pct:'0.0%;[Red]-0.0%;0.0%',integer:'0'};
-  function table(headers,rows){if(p2rSum_(headers,h=>h.w||1)!==cols)throw Error('표 열 너비 오류');const y=next();headerRows.push(y);let x=1;headers.forEach(h=>{cell(y,x,h.w||1,h.label,null,'#dce9ed',true);x+=h.w||1;});rows.forEach((values,i)=>{const y=next();let x=1;headers.forEach((h,j)=>{cell(y,x,h.w||1,values[j],fmt[h.f]||null,i%2?'#ffffff':pale,j===0);x+=h.w||1;});});}
-  line('11월 보고_2p | 2P 전담 운영 분석',navy,20);
-  line(r.start+'~'+r.end+' · '+r.workdays+'근무일 · 기존 보고 기준일 공유 · HC=CONFIG 보정 d/일 · 시간 기록 미사용',null,10);
-  const cards=next(),numbers=next();[['2P 전담 VI / 1HC·일',r.model.rate,'vi'],['현 '+r.options.currentListers+'HC 일일 처리 VI',r.total.capacity,'vi'],['전체 유입에 필요한 HC',r.total.required,'d'],['추정 신뢰도 / 표본 적용',r.model.confidence+' / '+Math.round(r.model.coverage*100)+'%','']].forEach(([label,value,f],i)=>{cell(cards,1+i*4,4,label,null,'#dce9ed',true);cell(numbers,1+i*4,4,value,fmt[f],null,true);});
-  line('파란 표=실측 집계 · 생산능력/필요 HC=추정. 현 '+r.options.currentListers+'HC 전망은 추정 가능한 작업자 구성 유지 가정이며 실제 전담 최대능력 실측이 아님.',null,10);
-  section('01 현재 운영 실적 | 전체 및 노드별');
-  const actualHeaders=[{label:'구분',w:2},{label:'기간 근무일',f:'integer'},{label:'유입 요청',f:'integer'},{label:'유입 VI',f:'vi'},{label:'평균 유입 VI/일',f:'vi'},{label:'최대 일 유입 VI',f:'vi'},{label:'3P 완료 VI',f:'vi'},{label:'2P 완료 VI',f:'vi'},{label:'평균 3P VI/일',f:'vi'},{label:'평균 2P VI/일',f:'vi'},{label:'관측 투입 d',f:'d'},{label:'일평균 관측 HC',f:'d'},{label:'계획 HC 배분 추정',f:'d'},{label:'VI 추정 요청',f:'integer'},{label:'관측 작업일',f:'integer'}];
-  table(actualHeaders,[r.total,...r.nodes].map(g=>[g.name,r.workdays,g.requests,g.incomingVI,g.avg,g.peak,g.v3,g.v2,g.v3/r.workdays,g.v2/r.workdays,g.observedD,g.observedHC,g.assignedHC,g.name==='전체'?r.quality.estimatedVI:g.estimatedVI,g.name==='전체'?new Set(r.parsed.days.map(d=>d.day)).size:g.workDates.size]));
-  line('근무일은 기존 보고와 같은 월~금. 주말 실적·유입도 분자에 포함하며 달력일 피크도 함께 표시. 노드 투입은 작업자·일별 VI 비중 배분 추정(시간·실제 배정 HC 아님). 모든 노드에 같은 전사 추정 속도 적용.',null,9);
-  section('02 작업자 실측과 2P 전담 예상 | 3P=0 조건');
-  const workerHeaders=[{label:'작업자',w:2},{label:'실제 기록일',f:'integer'},{label:'보정 d',f:'d'},{label:'3P VI',f:'vi'},{label:'2P VI',f:'vi'},{label:'3P VI/기록일',f:'vi'},{label:'2P VI/기록일',f:'vi'},{label:'CONFIG 비율',f:'d'},{label:'유효 표본일',f:'integer'},{label:'2P 단독일',f:'integer'},{label:'예상 VI/1HC·일',f:'vi'},{label:'본인 비율 예상 VI/일',f:'vi'},{label:'범위 하단',f:'vi'},{label:'범위 상단',f:'vi'},{label:'추정 상태'}];
-  table(workerHeaders,r.model.workers.map(w=>[w.worker,w.days.length,w.days.length*w.weight,w.v3,w.v2,w.v3/w.days.length,w.v2/w.days.length,w.weight,w.samples.length,w.pure.length,w.estimate,w.estimate===null?null:w.estimate*w.weight,w.low,w.high,w.estimate===null?w.reason:w.method+' · '+w.confidence+(w.pure.length===0?' · 외삽':'')]));
-  const eligible=r.model.estimates;
-  table([{label:'작업자 추정값 요약',w:4},{label:'단순평균 VI/HC·일',w:3,f:'vi'},{label:'중앙값 VI/HC·일',w:3,f:'vi'},{label:'구성 가중평균 VI/HC·일',w:3,f:'vi'},{label:'산출 가능 인원',w:3,f:'integer'}],[['추정 가능한 작업자 기준',r.model.mean,r.model.median,r.model.rate,eligible.length]]);
-  section('03 현 인력 유지 시 생산능력 | 실측과 추정 분리');
-  table([{label:'지표',w:6},{label:'값',w:4,f:'vi'},{label:'기준',w:6}],[['실측 2P 완료 VI / 근무일',r.total.avg2,'내부 전체 실적 / '+r.workdays+'근무일'],['예상 2P 전담 VI / 근무일',r.total.capacity,r.options.currentListers+'HC × 추정 VI/HC·일'],['예상 일일 VI 범위 하단',r.capacityLow,'주 단위 재표집 80% 구간 · 인과/최대능력 보장 아님'],['예상 일일 VI 범위 상단',r.capacityHigh,'주 단위 재표집 80% 구간'],['동일 보고기간 예상 VI',r.periodCapacity,r.workdays+'근무일'],['11월 전체 월간 예상 VI',r.monthCapacity,r.monthDays+'근무일 · 기준일 이후도 같은 속도 가정']]);
-  const normalized=next();cell(normalized,1,6,'동일 HC·작업자 구성 보정 증가율',null,pale,true);cell(normalized,7,4,r.matchedGrowth,fmt.pct,pale,false);cell(normalized,11,6,'표본의 병행 2P VI/보정 d와 전담 추정 비교',null,pale,false);
-  const growth=next();cell(growth,1,6,'실측 2P 대비 전담 예상 증가율',null,pale,true);cell(growth,7,4,r.growth,fmt.pct,pale,false);cell(growth,11,6,'관측 HC와 계획 HC 차이 영향도 포함',null,pale,false);
-  section('04 노드별 필요 인력 | 전체 요청이 2P만 필요하다고 가정');
-  const staff=[{label:'노드',w:2},{label:'평균 유입 VI/일',f:'vi'},{label:'피크 유입 VI/일',f:'vi'},{label:'예상 VI/1HC·일',f:'vi'},{label:'평균 필요 HC',f:'d'},{label:'피크 필요 HC',f:'d'},{label:'관측 HC',f:'d'},{label:'계획 배분 HC',f:'d'},{label:'필요−계획 HC',f:'d'},{label:'계획 인력 처리 VI/일',f:'vi'},{label:'잉여/부족 VI/일',f:'vi'},{label:'처리/유입 비율',f:'pct'},{label:'필요 HC 하단',f:'d'},{label:'필요 HC 상단',f:'d'},{label:'필요 정수 HC',f:'integer'}];
-  table(staff,[r.total,...r.nodes].map(g=>[g.name,g.avg,g.peak,r.model.rate,g.required,g.peakHC,g.observedHC,g.assignedHC,g.difference,g.capacity,g.spare,g.coverage,g.requiredLow,g.requiredHigh,g.required===null?null:Math.ceil(g.required)]));
-  line('HC는 1일 1d 기준. 노드 정수 HC의 합은 전체 정수 HC와 다를 수 있음(노드 간 공유 시 전체값 사용). 피크는 노드별 실제 최대 유입일이며 전체 피크는 같은 날의 합계 최대값.',null,9);
-  section('05 동일 유입량의 운영 모델 비교 | 크롤링 제외, 리스팅 업무만');
-  table([{label:'노드',w:2},{label:'기존 필요 HC',w:2,f:'d'},{label:'2P 전담 필요 HC',w:2,f:'d'},{label:'감소 HC',w:2,f:'d'},{label:'감소율',w:2,f:'pct'},{label:'기존 동일인력 VI/일',w:3,f:'vi'},{label:'2P 전담 VI/일',w:3,f:'vi'}],[r.total,...r.nodes].map(g=>{const oldCapacity=g.oldHC>0&&g.avg!==null&&g.assignedHC!==null?g.avg*g.assignedHC/g.oldHC:null;return [g.name,g.oldHC,g.required,g.saved,g.reduction,oldCapacity,g.capacity];}));
-  line('기존 모델은 유입 요청 유형별 필요 3P·2P 단계 구성 유지. 필요 HC=(3P 유입 VI×교환계수 + 2P 유입 VI) / 전담 2P 속도. 2P 실적은 선행 3P 유무와 무관하게 모두 포함.',null,9);
-  table([{label:'모든 요청이 두 단계를 거치는 비교 가정',w:6},{label:'전량 3P+2P 필요 HC',w:3,f:'d'},{label:'전량 2P 필요 HC',w:3,f:'d'},{label:'동일 '+r.options.currentListers+'HC의 3P+2P VI/일',w:4,f:'vi'}],[['유입 구성 비교와 별도의 표준 조건',r.fullBothRequired,r.total.required,r.oldDaily]]);
-  section('06 추정 근거와 적용 범위');
-  const diag=r.model.diagnostics;
-  table([{label:'확인 항목',w:6},{label:'값',w:4},{label:'해석',w:6}],[['추정 방식',diag.method,'작업자별 기준값 + 공통 3P·2P 교환계수'],['유효 표본',diag.fitWorkers+'명 / '+diag.fitDays+'기록일','VI 누락·음수 정정일·크롤링 겸업일은 회귀에서 제외'],['3P 1VI의 2P 환산량',diag.tradeoff===null?null:diag.tradeoff.toFixed(3),'음의 관계가 없으면 계수를 강제하지 않고 단독일로 대체'],['작업자 내 설명력',diag.withinR2===null?null:(diag.withinR2*100).toFixed(1)+'%','낮을수록 작업량 이외 요인 영향이 큼'],['80% 구간 유효 재표집',diag.bootstrapValid+' / '+diag.bootstrapRuns,'작업자별 주 블록 재표집 · 유효 반복 70% 미만이면 범위 산출 안 함'],['현재 작업자 구성 적용 범위',Math.round(r.model.coverage*100)+'%','최소 기록일을 충족한 작업자의 CONFIG 비율 중 추정 가능 비중'],['VI 누락 / 음수 일',r.quality.invalidDays+' / '+r.quality.negativeDays,'실측은 알려진 순증만 합산, 해당 날짜는 모형에서 제외'],['유입 VI 추정 / 유형 미확인',r.quality.estimatedVI+' / '+r.quality.unknownType,'VI 누락은 같은 기간 평균 요청 VI로 추정. 유형 미확인은 기존 모델 비교 제외'],['CONFIG 기본 1 적용',r.quality.missingWeight.join(', ')||'없음','근무비율 미설정 이름'],['조회 제외',r.quality.excludedWorkers.join(', ')||'없음','Silver 및 CONFIG 외부 지원. 근무일 미달도 실측표에는 포함']]);
-  [
-    '회귀식: 2P VI/보정 d = 작업자별 기준값 − 공통계수×3P VI/보정 d. 기준값이 3P=0일 때 예상 전담량. 작업자 간 원래 속도 차이는 별도 기준값으로 보정.',
-    '범위는 관측 주를 재표집한 조건부 80% 추정구간. 자료 준비·난이도·업무 배정·미기록 업무의 교란을 제거한 인과효과 또는 최대 생산능력의 확정 범위가 아님.',
-    '2P 단독일도 그날 하루를 2P에 전담했다는 보장은 없음. CONFIG 보정일 역시 출근시간 실측이 아님. 시간 기록은 어떤 생산성·추정 계산에도 쓰지 않음.',
-    '관측 2P/일은 3P와 병행한 실적이며 전담 생산능력으로 직접 쓰지 않음. 현 '+r.options.currentListers+'HC 예측은 추정 가능한 작업자 비율 구성을 확대 적용한 시나리오. 적용 범위가 낮으면 전체 인력 전망 신뢰도가 낮음.',
-    '요청 VI는 단계 합산하지 않고 요청당 한 번만 유입으로 계산. 전체 요청(2P 단독 포함)을 양 모델의 동일 수요로 사용하므로 기존 3P 전용 표의 2P 제외 유입 합계와는 다를 수 있음.',
-    'Silver는 겸직 제외 정책 유지. 그 외 3P·2P 내부 실적은 전부 표에 표시하며, 모형은 최소 '+r.options.minWorkerDays+'기록일·2P 실적 '+r.options.minTwoPDays+'일 기준. 기존 11월 보고·정기 새로고침은 변경하지 않음.',
-    '기존 계획의 크롤링 '+(r.options.currentCrawlers===undefined?2:r.options.currentCrawlers)+'d는 리스팅 '+r.options.currentListers+'HC와 별도. 크롤링 담당자의 2P 재배정은 이 생산능력에 자동 가산하지 않음.',
-    '피크 대응·3일 리드타임·배정 권한·노드별 난이도는 이 처리량 비례 HC의 보장 조건이 아님. 출근 인원으로 바꾸려면 개인의 실제 가용 비율로 나눠야 함.',
-    '원본: REQUESTS + WORK_SESSIONS + COMMITTED LONG_TERM_SESSIONS. 과거 노드/요청 유형은 현재 속성 기준. '+(r.quality.missingArchive?'장기 집계 시트 없음: 아카이브 누락 여부 확인.':'상세 아카이브와 장기 집계 중복 합산 안 함.')
-  ].forEach(t=>line(t,null,9));
-  const height=grid.length;if(sheet.getMaxRows()<height)sheet.insertRowsAfter(sheet.getMaxRows(),height-sheet.getMaxRows());if(sheet.getMaxColumns()<cols)sheet.insertColumnsAfter(sheet.getMaxColumns(),cols-sheet.getMaxColumns());
-  sheet.getRange(1,1,sheet.getMaxRows(),sheet.getMaxColumns()).getMergedRanges().forEach(v=>v.breakApart());sheet.clear();sheet.setHiddenGridlines(true);sheet.setFrozenRows(2);sheet.setTabColor('#26756a');sheet.setColumnWidths(1,cols,96);sheet.setRowHeights(1,height,42);
-  const matrix=value=>Array.from({length:height},()=>Array(cols).fill(value)),formats=matrix('General'),backgrounds=matrix('#ffffff'),weights=matrix('normal'),colors=matrix(navy),sizes=matrix(10);
-  styles.forEach(s=>{for(let x=s.x-1;x<s.x-1+s.w;x++){if(s.format)formats[s.y-1][x]=s.format;if(s.color)backgrounds[s.y-1][x]=s.color;if(s.bold)weights[s.y-1][x]='bold';if(s.size)sizes[s.y-1][x]=s.size;if(s.color===navy)colors[s.y-1][x]='#ffffff';}});for(let x=0;x<cols;x++)sizes[numbers-1][x]=20;
-  sheet.getRange(1,1,height,cols).setValues(grid).setFontFamily('Arial').setVerticalAlignment('middle').setWrap(true).setNumberFormats(formats).setBackgrounds(backgrounds).setFontWeights(weights).setFontColors(colors).setFontSizes(sizes);merges.forEach(args=>sheet.getRange(...args).merge());headerRows.forEach(y=>sheet.setRowHeight(y,64));sheet.setRowHeight(1,46);sheet.setRowHeight(numbers,42);ss.setActiveSheet(sheet);
+  const name='11월 보고_2p',title='11월 보고 | 2P 전담 운영';let sheet=ss.getSheetByName(name);
+  if(sheet&&!['',title,'11월 보고_2p | 2P 전담 운영 분석'].includes(String(sheet.getRange('A1').getValue()||'')))throw Error('동명 수기 시트 보호: '+name);if(!sheet)sheet=ss.insertSheet(name);
+  const rows=110,cols=12,grid=Array.from({length:rows},()=>Array(cols).fill('')),merges=[],styles=[],heights=new Map(),navy='#15364a',pale='#eaf0f5';
+  const text=(y,x,w,v,bg,color,size,bold)=>{const value=typeof v==='string'?v:String(v);grid[y-1][x-1]=/^[=+@]/.test(value)?"'"+value:value;if(w>1)merges.push([y,x,1,w]);styles.push({y,x,w,bg,color,size,bold});};
+  const f=(v,kind)=>{if(!Number.isFinite(v))throw Error('표시할 계산값이 유효하지 않습니다.');if(kind==='pct')return (v*100).toFixed(1)+'%';if(kind==='ratio')return v.toFixed(2)+'×';if(kind==='d')return v.toFixed(2)+'d';if(kind==='lead')return '약 '+v.toFixed(2)+'일';return v.toLocaleString('en-US',{maximumFractionDigits:kind==='int'?0:1});};
+  const section=(y,label)=>{text(y,1,12,label,navy,'#ffffff',11,true);heights.set(y,26);};
+  const labels=[r.september.start?'9/'+Number(r.september.start.slice(8,10))+'~30':'9월 참고','10월','11월 1~'+r.asOf.slice(8,10)+'일'],keys=['2026-09','2026-10','2026-11'],nov=r.months[keys[2]],oct=r.months[keys[1]],e=r.equity,o=r.options;
+  function monthHeader(y){text(y,1,6,'지표');labels.forEach((v,i)=>text(y,7+i*2,2,v,'#dce9ed',null,9,true));}
+  function monthRow(y,label,fn,kind){text(y,1,6,label);keys.forEach((m,i)=>text(y,7+i*2,2,f(fn(r.months[m]),kind),i===2?'#e2f0e9':y%2?'#ffffff':pale,null,10));}
+  text(1,1,12,title,navy,'#ffffff',22,true);heights.set(1,38);
+  text(2,1,12,labels.join(' · ')+' | 전체 유입이 2P만 필요하다고 가정 | d=CONFIG 보정 근무일',null,'#607087',9);
+  const cards=[['11월 2P 전담 처리량 / 일',f(nov.capacity,'int'),o.currentListers+'d 유지 가정'],['10월 대비 전담 VI/d',f(nov.rate/oct.rate,'ratio'),'월별 기록·대체 기준 적용'],['현재 유입에 필요한 2P d',f(r.scenarios[0].required,'d'),'3일 목표 계획값'],['현재 인원 수용 노드 수',f(r.limit,'int')+'개',perNodeLabel()]];
+  function perNodeLabel(){return r.perNode>0?'동일 노드당 유입 기준':'유입 0 기준 · 수용한계 미측정';}
+  cards.forEach(([label,value,note],i)=>{const x=1+i*3;text(4,x,3,label,'#dce9ed','#33586a',9);text(5,x,3,value,'#ffffff',navy,23,true);text(6,x,3,note,null,'#38726c',9);});heights.set(5,38);
+  section(8,'01  월별 물량·생산성·투입 d — 2P 전담 운영');monthHeader(9);
+  const metrics=[['현재 2P 완료 VI (실측)',m=>m.vi2,'int'],['현재 2P VI/d (기록일 실측)',m=>m.observedRate,''],['2P 전담 예상 VI/d',m=>m.rate,''],['동일 '+o.currentListers+'d의 예상 VI / 일',m=>m.capacity,'int'],['동일 인력·해당 기간 예상 VI',m=>m.periodVI,'int'],['현재 3P 완료 VI (실측)',m=>m.vi3,'int'],['현재 2P 작업 요청 수 (실측)',m=>m.requests,'int'],['현재 3P·2P 합산 투입 d (실측)',m=>m.d,'d'],['전체 평균 유입 VI / 근무일',m=>m.incomingPerDay,'int'],['전체 유입의 2P 필요 d / 일',m=>m.incomingPerDay/m.rate,'d']];metrics.forEach(([label,fn,kind],i)=>monthRow(10+i,label,fn,kind));
+  section(20,'02  작업자별 2P 전담 처리량과 작업자 간 격차');
+  text(21,1,12,'기존 보고와 같은 월별 비교 · 없는 월/작업자 실적은 공통 기준으로 대체 추정 · Silver·외부 지원 제외','#dce9ed',null,9);
+  [['지표',1,4],['10월 환산',5,2],['11월 환산',7,2],['변화',9,4]].forEach(([v,x,w])=>text(22,x,w,v,'#e7edf3'));
+  [['기존 하위집단 2P VI/d',e.lowBefore,e.lowAfter,e.lowChange,''],['기존 상위집단 2P VI/d',e.highBefore,e.highAfter,e.highChange,''],['상위÷하위 예상 생산성 격차',e.gapBefore,e.gapAfter,e.gapAfter/e.gapBefore,'ratio']].forEach(([label,a,b,change,kind],i)=>{text(23+i,1,4,label);text(23+i,5,2,f(a,kind));text(23+i,7,2,f(b,kind),'#e2f0e9');text(23+i,9,4,f(change,'ratio'),'#e2f0e9',null,10,true);});
+  text(26,1,6,'하위집단: '+(e.lower.map(w=>w.worker).join(', ')||'기록 없음'),'#dce9ed',null,9);text(26,7,6,'상위집단: '+(e.upper.map(w=>w.worker).join(', ')||'기록 없음'),'#dce9ed',null,9);heights.set(26,38);
+  [['작업자',1,2],['10월 2P VI/d',3,2],['11월 2P VI/d',5,2],['본인 비율 VI/일',7,2],['11월 적용 기준',9,4]].forEach(([v,x,w])=>text(27,x,w,v,'#e7edf3',null,8));
+  for(let i=0;i<5;i++){const w=e.rows[i],y=28+i,bg=i%2?'#ffffff':pale;if(w){[[w.worker,1,2],[f(w.before),3,2],[f(w.after),5,2],[f(w.after*w.weight,'int'),7,2],[w.source,9,4]].forEach(([v,x,width])=>text(y,x,width,v,bg,null,9));}else{text(y,1,2,'공통 기준 참고',bg,null,9);text(y,3,2,f(oct.rate),bg);text(y,5,2,f(nov.rate),bg);text(y,7,2,f(nov.rate,'int'),bg);text(y,9,4,'개인 기록 대체 · 1d 기준 가정',bg,null,9);}heights.set(y,27);}
+  text(33,1,12,'10월 전담 환산값으로 집단을 나누고 동일 인원을 비교. 숫자는 관측된 개선 실적이 아닌 전담 운영 추정. 공통값으로 대체되면 개인차·월 차이가 줄어 보일 수 있음.',null,'#607087',8);heights.set(33,30);
+  section(35,'03  2P 전담 운영 시 노드 확장·3일 목표 투입 d');
+  text(36,1,12,'현재 '+o.currentListers+'d → 하루 약 '+f(nov.capacity,'int')+' VI / 현재 유입 '+f(nov.incomingPerDay,'int')+' VI / 3일 목표 수용 약 '+r.limit+'노드','#e2f0e9',navy,15,true);heights.set(36,34);
+  text(37,1,12,'크롤링·3P는 0d. 동일 요청이 2P만 필요한 가정. 현재 노드당 유입 '+f(r.perNode,'int')+' VI/근무일로 확장.',null,'#607087',9);
+  text(38,1,6,'현재 인원 예상 평균 '+f(r.scenarios[0].predicted,'lead'),'#dce9ed',null,11);text(38,7,6,'2P 필요 '+f(r.scenarios[0].required,'d')+' / 추가 '+f(r.scenarios[0].add,'d'),'#dce9ed',null,11);
+  text(39,1,12,'잔량 '+f(r.backlog,'int')+' VI · '+r.backlogCount+'요청을 전담 2P로 처리하는 시나리오. 숫자는 계획 가정에 따른 예상값.',null,'#607087',9);
+  text(40,1,12,'2P 전담 '+f(nov.rate)+' VI/d · 참고 범위 '+f(nov.rate*o.slowFactor)+'~'+f(nov.rate*o.fastFactor)+' VI/d (속도 ±'+Math.round((1-o.slowFactor)*100)+'% 가정)',null,'#607087',9);
+  [['노드 수',1,2],['유입 VI / 근무일',3,2],['권장 2P d',5,2],['3일 목표 달성에 필요한 추가 d',7,3],['현재 인원 기준 예상 평균 리드타임',10,3]].forEach(([v,x,w])=>text(41,x,w,v,'#e7edf3',null,9));heights.set(41,38);
+  r.scenarios.forEach((s,i)=>{[[s.nodes+'개'+(i===0?' (현재)':''),1,2],[f(s.incoming,'int'),3,2],[f(s.required,'d'),5,2],[f(s.add,'d'),7,3],[f(s.predicted,'lead'),10,3]].forEach(([v,x,w])=>text(42+i,x,w,v,i%2?'#ffffff':pale,null,10));heights.set(42+i,28);});
+  text(48,1,12,'오른쪽은 현 '+o.currentListers+'d 유지·향후 20근무일 유입 요청의 평균. FIFO·균등 유입·평일 작업·홀드 없음 가정으로 끝날 때까지 계산.',null,'#607087',9);heights.set(48,30);
+  text(49,1,12,'현재 물량 대비 배정 여유 '+f(Math.max(0,o.currentListers-r.scenarios[0].required),'d')+' / 현재 잔량만 처리 '+f(r.backlog/nov.capacity,'d')+'근무일분','#e2f0e9',null,11);
+  section(50,'현재 운영 규모 — 3P 없이 2P만 처리할 경우');
+  [['구분',1,4],['현재 '+o.currentOperationalNodes+'노드',5,4],['확장 '+(o.currentOperationalNodes+5)+'노드',9,4]].forEach(([v,x,w])=>text(51,x,w,v,'#dce9ed'));
+  const ends=[r.scenarios[0],r.scenarios[5]],balance=[['평균 유입 VI / 근무일',s=>s.incoming,'int'],['현재 인원의 2P 처리능력 VI / 근무일',()=>nov.capacity,'int'],['유입 부족으로 남는 2P d / 일',s=>s.idle,'d'],['처리 못하고 쌓이는 VI / 근무일',s=>s.growing,'int'],['유입량 / 처리능력',s=>s.utilization,'pct']];
+  balance.forEach(([label,fn,kind],i)=>{text(52+i,1,4,label);ends.forEach((s,j)=>text(52+i,5+j*4,4,f(fn(s),kind),j?'#e2f0e9':pale));});
+  section(58,'처리속도가 '+Math.round((1-o.slowFactor)*100)+'% 낮아지는 경우까지 비교');
+  [['구분',1,4],['기준 속도',5,4],['보수 속도 (−'+Math.round((1-o.slowFactor)*100)+'%)',9,4]].forEach(([v,x,w])=>text(59,x,w,v,'#dce9ed'));
+  [['현재 인원의 일일 처리능력',nov.capacity,nov.capacity*o.slowFactor,'int'],['현재 노드 유입에 필요한 d',r.scenarios[0].incoming/nov.rate,r.scenarios[0].slowNeed,'d'],['확장 '+(o.currentOperationalNodes+5)+'노드 유입에 필요한 d',r.scenarios[5].incoming/nov.rate,r.scenarios[5].slowNeed,'d']].forEach(([label,a,b,kind],i)=>{text(60+i,1,4,label);text(60+i,5,4,f(a,kind),pale);text(60+i,9,4,f(b,kind),'#e2f0e9');});
+  section(65,'동일한 크기의 요청을 처리하는 데 필요한 총 d');monthHeader(66);
+  monthRow(67,'요청 1개 평균 VI (전체 요청 동일 기준)',()=>r.average,'int');[1,5,10].forEach((count,i)=>monthRow(68+i,'2P 전담 · 요청 '+count+'개 필요 d',m=>r.average*count/m.rate,'d'));
+  section(73,'전담 생산량을 채운 기준');
+  text(74,1,12,'① 개인 2P 단독일 중앙값 → ② 병행 2P 물량 ÷ '+o.mixedTwoPShare+' → ③ 해당 월 공통값 → ④ 전체 기간 공통값',null,'#607087',9);
+  text(75,1,12,'2P 기록이 전혀 없으면 3P 기록 속도×'+o.noTwoPRateMultiplier+' 가정. 3P도 없으면 입력 기준 '+o.referenceVIperD+' VI/d 사용. 실측이 아닌 대략적 운영 가정.',null,'#607087',9);
+  text(76,1,12,'표본 수로 숫자를 비우지 않고 공통값을 적용. 예측 범위는 통계 신뢰구간이 아닌 설정된 속도 변화 시나리오. 시간 기록·회귀식은 사용하지 않음.',null,'#607087',9);
+  text(77,1,12,'유입 VI 누락 평균 추정 '+r.quality.estimatedVI+'건 · 잔량 완료수 누락 등 추정 '+r.unknownBacklog+'건 · 평균 요청 크기 '+(r.averageAssumed?'입력 가정':'관측 전체 평균')+'.',null,'#607087',9);
+  text(78,1,12,'실측 완료량·투입 d는 그대로 두고, 전담·권장·예상 항목만 가정으로 환산. 기록 없는 월의 완료 실적 0을 가짜 실적으로 채우지 않음.',null,'#607087',9);
+  section(81,'04  11월 주별 비교 — 2P 실적과 전담 운영 예상');
+  [['주차 · 월요일~일요일',1,3],['2P 요청',4,1],['실측 2P VI',5,2],['실측 VI/d',7,2],['전담 예상 VI/d',9,2],['현 인력 예상 VI/일',11,2]].forEach(([v,x,w])=>text(82,x,w,v,'#dce9ed',null,8));
+  r.weeks.forEach((w,i)=>{const y=83+i,bg=i%2?'#ffffff':pale;[[w.number===0?'전월 연결주 (11/1)':'W'+w.number+' · '+w.from.slice(5)+'~'+w.to.slice(5),1,3],[f(w.requests,'int'),4,1],[f(w.vi,'int'),5,2],[f(w.observed),7,2],[f(w.rate),9,2],[f(w.capacity,'int'),11,2]].forEach(([v,x,width])=>text(y,x,width,v,bg,null,9));heights.set(y,28);});
+  const notes=['11월 보고와 같은 12열·4개 파트 구성. 이 탭은 2P 전담 운영 시나리오이며 원본 11월 보고는 변경하지 않음.','월별 실적은 9월 유효 기록 시작~'+r.asOf+'. 2P 완료량은 선행 3P 유무와 관계없이 포함. 같은 작업자·날짜의 d는 중복 계산하지 않음.','기준 2P 비중 '+Math.round(o.mixedTwoPShare*100)+'%는 실측 시간이 아닌 편집 가능한 가정. 순수 2P로 보이는 날도 다른 업무를 했을 수 있으므로 전담 능력의 확정 실측은 아님.','노드 확장은 모든 신규 요청이 2P만 필요하고, 현재 노드당 유입과 작업자 구성을 유지하는 가정. 크롤링·3P 인원을 2P에 자동 합산하지 않음.','필요 d는 소수 근무배정량. 평균 리드타임은 단순 FIFO 계획 모형이며 실제 제출·승인·권한·휴일·업무 난이도·품질 검수는 포함하지 않음.'];
+  notes.forEach((v,i)=>{text(91+i,1,12,v,null,'#607087',8);heights.set(91+i,28);});
+  if(sheet.getMaxRows()<rows)sheet.insertRowsAfter(sheet.getMaxRows(),rows-sheet.getMaxRows());if(sheet.getMaxColumns()<cols)sheet.insertColumnsAfter(sheet.getMaxColumns(),cols-sheet.getMaxColumns());sheet.getRange(1,1,sheet.getMaxRows(),sheet.getMaxColumns()).getMergedRanges().forEach(r=>r.breakApart());sheet.clear();sheet.setHiddenGridlines(true);sheet.setFrozenRows(0);sheet.setTabColor('#276b73');sheet.setColumnWidths(1,cols,94);sheet.setRowHeights(1,rows,22);if(sheet.getMaxColumns()>cols)sheet.hideColumns(cols+1,sheet.getMaxColumns()-cols);
+  const matrix=v=>Array.from({length:rows},()=>Array(cols).fill(v)),backgrounds=matrix('#f4f7fb'),colors=matrix('#23324b'),sizes=matrix(9),weights=matrix('normal');styles.forEach(s=>{for(let x=s.x-1;x<s.x+s.w-1;x++){if(s.bg)backgrounds[s.y-1][x]=s.bg;if(s.color)colors[s.y-1][x]=s.color;if(s.size)sizes[s.y-1][x]=s.size;if(s.bold)weights[s.y-1][x]='bold';}});
+  sheet.getRange(1,1,rows,cols).setValues(grid).setNumberFormat('@').setBackgrounds(backgrounds).setFontColors(colors).setFontSizes(sizes).setFontWeights(weights).setFontFamily('Arial').setVerticalAlignment('middle').setWrap(true);merges.forEach(args=>sheet.getRange(...args).merge());heights.forEach((height,y)=>sheet.setRowHeight(y,height));ss.setActiveSheet(sheet);
 }

@@ -1,3 +1,5 @@
+2P 전담 운영 보고 추가: November2PReport.gs를 기존 분석 프로젝트에 새 파일로 추가하고 buildNovember2PReport 실행 → 11월 보고_2p 생성. 기존 11월 보고 기준일·리스팅 HC 공유. 시간 기록을 쓰지 않고 작업자·일별 3P/2P 실적으로 전담 생산능력·노드별 HC·기존 운영 비교 추정. 자세한 기준: NOVEMBER-2P-REPORT.md
+
 11월 보고 최신: 공급 검토를 실제 최근 완료·소진 비교와 노드 확장 평균 물량 균형표로 재구성. 일감 부족/크롤링 능력 부족을 분리하고, 6.5d 리스팅에 필요한 크롤링 d와 균형 노드 수 표시. 시뮬레이션 대기 비율·손실 d 제거.
 LeadershipReport.gs 교체 후 buildNovemberReport 실행. 2번 유지.
 

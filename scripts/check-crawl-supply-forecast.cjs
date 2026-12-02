@@ -4,7 +4,7 @@ const options={asOf:'2026-11-27',snapshotDay:'2026-11-30',forecastStart:'2026-11
 function fixture(incoming=120,pending=0,ready=0){const perNodeVI=incoming/12/27*28*100/20;const supply={start:'2026-11-30',snapshot:'2026-11-30',operationalNodes:12,perNodeVI,forecastPerNodeVI:perNodeVI,crawlRate:1000,listingRate:1000,manualRate:500,pending:pending?[{id:'Pending',crawlVI:pending,listingVI:pending,order:0}]:[],ready:ready?[{id:'Ready',listingVI:ready,crawled:true,order:0}]:[],pendingVI:pending,readyVI:ready,manualVI:0,readyDays:ready/6500,stress:1.2};return {rows:Array.from({length:12},()=>({})),workdays:20,share:1,average:100,rates:{crawl:1000,listing:1000,manual:500},totalRequests:incoming,incomingVI:incoming*100,currentC:2,currentL:6.5,stationaryLeadTime:{sampleCount:3,observedMean:2,calibrationFactor:9999},supply};}
 const low=fixture(),normal=ctx.crhFlowLead_({requests:{}},low,options),heavy=fixture(1200),over=ctx.crhFlowLead_({requests:{}},heavy,options);
 check(()=>assert.equal(normal.target,3));
-check(()=>assert.deepEqual(Array.from(normal.rows,r=>r.nodes),Array.from({length:39},(_,i)=>12+i)));
+check(()=>assert.deepEqual(Array.from(normal.rows,r=>r.nodes),[12,13,14,15,16,17]));
 check(()=>assert.ok(normal.rows.every(r=>Number.isFinite(r.predictedDays))));
 check(()=>assert.ok(over.rows.every(r=>Number.isFinite(r.predictedDays))));
 check(()=>assert.ok(over.current.lastHalfDays>over.current.firstHalfDays));

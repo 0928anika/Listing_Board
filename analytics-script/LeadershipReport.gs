@@ -1,6 +1,8 @@
 /** One-off November numeric dashboard. Never called by refreshListingAnalytics or a trigger. */
 const CRAWLER_HUB_REPORT_OPTIONS={
   asOf:'2026-11-27',
+  forecastStart:'2026-11-30',
+  snapshotDay:'2026-11-30',
   minRecordedDays:2,
   septemberStart:'AUTO',
   excludedExampleWorkers:['Oberon','Igoon','Silver'],
@@ -21,7 +23,7 @@ const CRAWLER_HUB_REPORT_OPTIONS={
 function buildCrawlerHubLeadershipReport(){return buildNovemberReport();}
 function buildNovemberReport(){
   const ss=SpreadsheetApp.getActiveSpreadsheet(),c=laConfig_(ss),o=Object.assign({},CRAWLER_HUB_REPORT_OPTIONS);
-  if(!o.forecastStart)o.forecastStart=Utilities.formatDate(new Date(),'Asia/Seoul','yyyy-MM-dd');if(!o.snapshotDay)o.snapshotDay=o.forecastStart;
+  if(!o.forecastStart)o.forecastStart='2026-11-30';if(!o.snapshotDay)o.snapshotDay='2026-11-30';
   const lock=LockService.getDocumentLock();if(!lock.tryLock(1000))throw Error('다른 갱신이 실행 중입니다. 끝난 뒤 보고서를 만드세요.');
   try{
     const data=laRead_(c.id),report=crhBuild_(data,c,o);

@@ -160,23 +160,160 @@ function trackerTasks_(source, tab, requests, counts) {
 }
 
 function trackerWrite_(report, counts, backupCount) {
-  const rows = [['노드', '3P + 2P PI', '3P + 2P VI', '2P만 PI', '2P만 VI']];
-  let missing = 0;
-  counts.forEach(({ combined, twoP }, node) => {
-    rows.push([node, combined.products.size, combined.vi, twoP.products.size, twoP.vi]);
-    missing += combined.missing + twoP.missing;
+  function breakdown(unit) {
+    let allCombined = 0, allOnly = 0;
+    function row(node, combined, only) {
+      const total = combined + only;
+      return [node, combined, only, total, total ? combined / total : '—'];
+    }
+    const rows = TRACKED_NODES.map(node => {
+      const { combined, twoP } = counts.get(node);
+      const a = unit === 'VI' ? combined.vi : combined.products.size;
+      const b = unit === 'VI' ? twoP.vi : twoP.products.size;
+      allCombined += a;
+      allOnly += b;
+      return row(node, a, b);
+    });
+    return { rows, total: row('Total', allCombined, allOnly) };
+  }
+  const vi = breakdown('VI'), pi = breakdown('PI');
+  let overview = report.getSheetByName('Overview') || report.getSheetByName(TRACKER_TAB);
+  let detail = report.getSheetByName('Node-level Breakdown');
+  const blank = report.getSheets().find(s => /^(Sheet\s*1|시트\s*1)$/i.test(s.getName()) &&
+    !s.getLastRow() && !s.getCharts().length && !s.getImages().length && !s.getDrawings().length);
+  overview = overview || blank || report.insertSheet('Overview', 0);
+  if (overview.getName() !== 'Overview') overview.setName('Overview');
+  if (!detail) {
+    detail = blank && blank.getSheetId() !== overview.getSheetId() ? blank.setName('Node-level Breakdown') :
+      report.insertSheet('Node-level Breakdown', overview.getIndex());
+  }
+  // 처음 설치할 때 남은 빈 시트가 왼쪽에 있었다면 Overview를 먼저 표시합니다.
+  if (overview.getIndex() > detail.getIndex()) {
+    report.setActiveSheet(overview);
+    report.moveActiveSheet(detail.getIndex());
+  }
+  const missing = Array.from(counts.values()).reduce((n, g) => n + g.combined.missing + g.twoP.missing, 0);
+  trackerOverview_(overview, vi, pi);
+  trackerDetail_(detail, vi, pi, missing, backupCount);
+}
+
+function trackerPrepare_(sheet, rows, cols) {
+  if (sheet.getMaxColumns() < cols) sheet.insertColumnsAfter(sheet.getMaxColumns(), cols - sheet.getMaxColumns());
+  if (sheet.getMaxRows() < rows) sheet.insertRowsAfter(sheet.getMaxRows(), rows - sheet.getMaxRows());
+  sheet.setFrozenRows(0);
+  sheet.setHiddenGridlines(true);
+  const area = sheet.getRange(1, 1, rows, cols);
+  area.breakApart().clear().clearNote();
+  area.setBackground('#080808').setFontFamily('Arial').setFontSize(12).setFontColor('#eeeeee')
+    .setVerticalAlignment('middle').setHorizontalAlignment('left');
+  sheet.setRowHeights(1, rows, 30);
+}
+
+function trackerPercentFormat_(v) {
+  return v === 0 || v === 1 ? '0%' : '0.0%';
+}
+
+function trackerOverview_(sheet, vi, pi) {
+  // 막대의 80칸이 모든 노드에 공통인 VI 축입니다. 셀 값은 원래 정수로 보존합니다.
+  const slots = 80, left = 3, half = slots / 2, right = left + half;
+  const foot = 18 + vi.rows.length * 3, width = slots + 4;
+  const panel = '#1c1c1c', muted = '#c5c5c5', blue = '#315d9b', lightBlue = '#a6bedb';
+  trackerPrepare_(sheet, foot + 1, width);
+  sheet.setColumnWidths(1, width, 12);
+  [1, 2, width - 1, width].forEach(col => sheet.setColumnWidth(col, 22));
+  sheet.getRange(4, 2, foot - 2, width - 2).setBackground(panel);
+  function block(row, col, span, value) {
+    const range = sheet.getRange(row, col, 1, span);
+    if (span > 1) range.merge();
+    return range.setValue(value);
+  }
+  function kpi(row, col, label, value, caption, percent) {
+    block(row, col, half, label).setFontColor(muted);
+    block(row + 1, col, half, value).setNumberFormat(percent ? trackerPercentFormat_(value) : '#,##0')
+      .setFontWeight('bold').setFontSize(22);
+    const sub = block(row + 2, col, half, caption).setFontColor(muted);
+    if (typeof caption === 'number') sub.setNumberFormat('#,##0" PI"');
+  }
+  sheet.setRowHeight(1, 12);
+  sheet.setRowHeight(2, 40);
+  [3, 4, 9, 13, 15, foot + 1].forEach(row => sheet.setRowHeight(row, 12));
+  [7, 11].forEach(row => sheet.setRowHeight(row, 43));
+  block(2, 2, width - 2, 'Listing Volume Overview').setFontWeight('bold').setFontSize(18);
+  block(5, left, slots, vi.rows.length + ' Nodes · Listing Summary').setFontColor(muted);
+  kpi(6, left, 'Total 3P VI', vi.total[1], pi.total[1], false);
+  kpi(6, right, 'Total 2P VI', vi.total[3], pi.total[3], false);
+  kpi(10, left, '2P Only VI', vi.total[2], pi.total[2], false);
+  kpi(10, right, '3P & 2P Overlap', vi.total[4], '전체 2P VI 기준', true);
+  sheet.setRowHeight(14, 2);
+  sheet.getRange(14, left, 1, slots).setBackground('#434343');
+  block(16, left, slots, 'Listing Composition by Node').setFontSize(15).setFontWeight('bold');
+  block(17, left, 9, '■  3P + 2P').setFontColor('#82a9df');
+  block(17, left + 9, 12, '■  2P Only').setFontColor(lightBlue);
+  const max = Math.max(...vi.rows.map(r => r[3]));
+  vi.rows.forEach(([node, combined, only, total], i) => {
+    const y = 18 + i * 3, scale = max ? slots / max : 0;
+    const split = Math.round(combined * scale), end = Math.round(total * scale);
+    const captions = [];
+    function segment(start, length, n, label, fill, ink) {
+      if (!n) return;
+      const fits = length * 12 >= n.toLocaleString('en-US').length * 9 + 10;
+      if (!fits) captions.push(label + ' ' + n.toLocaleString('en-US'));
+      if (length) block(y + 1, left + start, length, fits ? n : '')
+        .setBackground(fill).setFontColor(ink).setNumberFormat('#,##0').setHorizontalAlignment('center');
+    }
+    segment(0, split, combined, '3P + 2P', blue, '#ffffff');
+    segment(split, end - split, only, '2P Only', lightBlue, '#23354b');
+    block(y, left, half, [node].concat(captions).join('   ·   '));
+    block(y, right, half, total).setHorizontalAlignment('right').setNumberFormat('#,##0');
+    sheet.setRowHeight(y + 1, 34);
+    sheet.setRowHeight(y + 2, 10);
   });
-  rows.push(['', '', '', '', ''],
-    ['갱신 시각 (한국)', Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss'),
-      '조회한 백업', backupCount, ''],
-    ['PI 식별값 누락 VI', missing, '', '', '']);
-  const sheet = report.getSheetByName(TRACKER_TAB) || report.insertSheet(TRACKER_TAB);
-  sheet.getRange(1, 1, rows.length, 5).setValues(rows);
-  sheet.getRange(1, 1, 1, 5).setBackground('#23475A').setFontColor('#ffffff').setFontWeight('bold');
-  sheet.getRange(2, 2, TRACKED_NODES.length, 4).setNumberFormat('#,##0');
-  sheet.getRange('B1').setNote('노드 내에서 요청·파일 전체를 통틀어 같은 품번은 1 PI입니다.');
-  sheet.getRange('D1').setNote('노드 내에서 요청·파일 전체를 통틀어 같은 업체상품ID는 1 PI입니다.');
-  sheet.getRange('A7').setNote('품번 또는 업체상품ID가 빈 완료 태스크는 VI에만 포함합니다.');
-  sheet.setFrozenRows(1);
-  sheet.autoResizeColumns(1, 5);
+  block(foot, left, slots, 'Unit: VI').setFontColor(muted);
+}
+
+function trackerDetail_(sheet, vi, pi, missing, backupCount) {
+  const piStart = 6 + vi.rows.length + 2, findings = piStart + pi.rows.length + 4;
+  trackerPrepare_(sheet, findings + 5, 7);
+  [24, 220, 170, 170, 170, 160, 24].forEach((w, i) => sheet.setColumnWidth(i + 1, w));
+  function line(row, text, size, bold) {
+    const cell = sheet.getRange(row, 2, 1, 5).merge().setValue(text).setFontSize(size);
+    if (bold) cell.setFontWeight('bold');
+    return cell;
+  }
+  sheet.setRowHeight(1, 14);
+  line(2, 'Node-level Breakdown', 18, true);
+  function table(start, title, data) {
+    line(start, title, 15, true);
+    const values = [['Node', '3P + 2P', '2P Only', 'Total 2P', '3P 비중']].concat(data.rows, [data.total]);
+    sheet.getRange(start + 1, 2, values.length, 5).setValues(values);
+    sheet.getRange(start + 1, 3, values.length, 4).setHorizontalAlignment('right');
+    sheet.getRange(start + 2, 3, values.length - 1, 3).setNumberFormat('#,##0');
+    sheet.getRange(start + 2, 6, values.length - 1, 1)
+      .setNumberFormats(values.slice(1).map(r => [trackerPercentFormat_(r[4])]));
+    sheet.getRange(start + 1, 2, values.length - 1, 5)
+      .setBorder(null, null, true, null, null, true, '#2b2b2b', SpreadsheetApp.BorderStyle.SOLID);
+    sheet.getRange(start + 1, 2, 1, 5).setFontWeight('bold');
+    sheet.getRange(start + values.length, 2, 1, 5).setBackground('#1c1c1c').setFontWeight('bold');
+    sheet.setRowHeights(start + 1, values.length, 37);
+  }
+  table(4, 'VI 기준', vi);
+  table(piStart, 'PI 기준', pi);
+  line(findings, 'Key Findings', 16, true);
+  if (vi.total[3]) {
+    const active = vi.rows.filter(r => r[3] > 0);
+    function top(col) {
+      const value = Math.max(...active.map(r => r[col]));
+      return { names: active.filter(r => r[col] === value).map(r => r[0]).join(' · '), value };
+    }
+    const volume = top(3), share = top(4);
+    line(findings + 1, '전체 2P VI가 가장 많은 노드   ·   ' + volume.names + '   ' +
+      volume.value.toLocaleString('en-US') + ' VI', 12);
+    line(findings + 2, '3P + 2P의 VI 비중이 가장 높은 노드   ·   ' + share.names + '   ' +
+      Number((100 * share.value).toFixed(1)) + '%', 12);
+  } else {
+    line(findings + 1, '집계 조건을 충족한 완료 VI가 없습니다.', 12);
+  }
+  const stamp = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+  line(findings + 4, '갱신 ' + stamp + ' (한국)   ·   운영 1개 / 백업 ' + backupCount +
+    '개   ·   PI 식별값 누락 VI ' + missing + '건', 10).setFontColor('#bdbdbd');
 }

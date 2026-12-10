@@ -1,0 +1,79 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><?!= part_('Common') ?>
+<style>
+main{width:min(100% - 28px,440px);margin:clamp(14px,7vh,64px) auto}.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}article{overflow:hidden}.hero{background:#173f42;color:#fff;padding:24px}.hero p{margin:0;color:#cde1dd}.hero time{display:block;font-size:clamp(42px,12vw,64px);letter-spacing:-.06em;font-weight:550}.content{padding:22px}h1{font-size:21px;margin:0 0 6px}.times{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:20px 0}.times dd{margin:4px 0 0;font-variant-numeric:tabular-nums;font-weight:650}.times dt{font-size:12px;color:#526967}button.primary{width:100%;font-size:18px}#msg{min-height:1.4em;font-size:13px;margin:8px 0}
+</style></head><body><main><div class="top"><span class="brand">Attendance Board</span></div><article class="sheet"><div class="hero"><p id="day">근무일 확인 중</p><time id="clock">--:--:--</time></div><div class="content"><h1 id="name">근태 확인 중</h1><span id="state">계정을 확인하고 있습니다.</span><dl class="times"><div><dt>출근</dt><dd id="in">—</dd></div><div><dt>퇴근</dt><dd id="out">—</dd></div><div><dt>경과시간</dt><dd id="elapsed">—</dd></div></dl><p id="msg" role="status"></p><button class="primary" id="punch" disabled>불러오는 중</button></div></article></main>
+<script>
+const el=id=>document.getElementById(id);
+let model=null,busy=false,generation=0,offset=0,lastLoad=0,refreshDelay=10000,unresolved=null,pageActive=true;
+const clockNow=()=>Date.now()+offset;
+function formatClock(){const now=clockNow();el('clock').textContent=new Date(now).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hourCycle:'h23'});el('elapsed').textContent=model?.IN?durationLabel(Math.max(0,((model.OUT?.received||now)-model.IN.received)/60000)):'—';}
+function draw(){
+  if(!model)return;
+  el('name').textContent=model.name;el('day').textContent=model.day+' · 서울';el('in').textContent=stampTime(model.IN?.received);el('out').textContent=stampTime(model.OUT?.received);
+  const status=model.OUT?'퇴근 완료':model.IN?'근무 중':'출근 전';
+  el('state').textContent=status;
+  const blocked=!!model.IN&&!model.OUT&&['ACTIVE','UNKNOWN'].includes(model.listing);
+  el('punch').disabled=busy||!!model.OUT||blocked||model.paused;
+  el('punch').textContent=busy?'기록 확인 중…':model.OUT?'기록 완료':model.IN?'퇴근하기':'출근하기';
+  if(blocked)el('msg').textContent=model.listing==='ACTIVE'?'진행 중인 작업 세션이 있습니다. Listing Board에서 작업을 중지한 후 퇴근해 주세요.':'Listing 작업 상태를 확인 중입니다. 잠시 후 다시 확인합니다.';
+  if(blocked&&model.listingUrl){const link=document.createElement('a');link.href=model.listingUrl;link.target='_blank';link.rel='noopener';link.textContent='Listing Board 열기';el('msg').append(' ',link);}
+  if(model.paused)el('msg').textContent='관리자가 근태 접수를 일시 중지했습니다.';
+  formatClock();
+}
+function remember(p){try{if(p)sessionStorage.setItem('ab-pending',JSON.stringify(p));else sessionStorage.removeItem('ab-pending');}catch(e){}}
+function recalled(){try{return JSON.parse(sessionStorage.getItem('ab-pending'));}catch(e){return null;}}
+async function refresh(){
+  if(busy)return;
+  const gen=++generation;lastLoad=Date.now();
+  try{
+    const m=await rpc('workerState');
+    if(busy||gen!==generation)return;
+    model=m;offset=m.now-Date.now();el('msg').textContent='';
+    if(unresolved){
+      if(m[unresolved.kind]||m.day!==unresolved.day){unresolved=null;remember(null);}
+      else el('msg').textContent='이전 요청이 아직 확인되지 않았습니다. 다시 누르면 서버가 중복 기록을 확인합니다.';
+    }
+    draw();
+    refreshDelay=model.listing==='IDLE'?10000:Math.min(refreshDelay*2,40000);
+  }catch(e){if(gen===generation){el('msg').textContent='상태를 읽지 못했습니다. 사내 계정과 연결을 확인하세요.';el('punch').disabled=true;if(model)model.listing='UNKNOWN';}}
+}
+async function punch(){
+  if(busy||!model||el('punch').disabled)return;
+  if(clockNow()>=model.until){await refresh();return;}
+  busy=true;++generation;
+  const kind=model.IN?'OUT':'IN',day=model.day;
+  const p=unresolved?.day===day&&unresolved.kind===kind?unresolved:{day:day,kind:kind,id:day+'/'+kind+'/'+crypto.randomUUID()};
+  remember(p);unresolved=p;
+  el('msg').textContent='근태 기록을 저장하고 있습니다.';draw();
+  let result;
+  try{
+    try{result=await rpc('savePunch',p);}catch(e){
+      el('msg').textContent='서버에 저장된 결과를 확인하고 있습니다.';
+      for(const delay of [0,700,1600]){
+        if(delay)await new Promise(r=>setTimeout(r,delay));
+        try{result=await rpc('punchStatus',p.day,p.kind,p.id);}catch(ignored){}
+        if(result?.ok)break;
+      }
+      if(!result?.ok)throw Error('미확정');
+    }
+    if(!pageActive)return;
+    if(!result.ok){
+      el('msg').textContent=result.reason==='ACTIVE'?'진행 중인 작업 세션이 있습니다. Listing Board에서 먼저 중지해 주세요.':'현재 근무일과 출퇴근 순서를 다시 확인해 주세요.';
+      if(result.reason==='ACTIVE')model.listing='ACTIVE';
+      if(result.reason==='PAUSED')model.paused=true;
+      remember(null);unresolved=null;
+    }else{
+      model[kind]=result.event;if(model.listing!=='UNLINKED')model.listing=kind==='IN'?'UNKNOWN':'IDLE';
+      el('msg').textContent=result.own?'기록했습니다.':'이미 저장된 기록을 확인했습니다.';
+      remember(null);unresolved=null;
+    }
+  }catch(e){if(pageActive){el('msg').textContent='기록 결과를 아직 확인하지 못했습니다. 연결이 복구되면 다시 확인합니다.';}}
+  finally{busy=false;if(pageActive){draw();if((kind==='IN'&&model.listing!=='UNLINKED')||unresolved||result?.reason==='DAY_CHANGED')refresh();}}
+}
+el('punch').addEventListener('click',punch);unresolved=recalled();refresh();
+window.addEventListener('pagehide',()=>{pageActive=false;++generation;});
+window.addEventListener('pageshow',e=>{pageActive=true;if(e.persisted)refresh();});
+window.addEventListener('focus',()=>{if(Date.now()-lastLoad>750)refresh();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+setInterval(()=>{formatClock();if(!busy&&!document.hidden&&(!model||unresolved||clockNow()>=model.until||model.IN&&!model.OUT&&model.listing!=='UNLINKED')&&Date.now()-lastLoad>refreshDelay)refresh();},1000);
+</script></body></html>

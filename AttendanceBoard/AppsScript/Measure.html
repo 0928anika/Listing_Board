@@ -1,0 +1,40 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><?!= part_('Common') ?><style>main{max-width:850px;margin:24px auto;padding:18px}.sheet{padding:20px;margin:12px 0}label,button{margin:5px}button,select{padding:7px}pre{white-space:pre-wrap;max-height:360px;overflow:auto}progress{width:100%}</style></head><body><main><span class="brand">Attendance Board · 개발 환경</span><h1>출퇴근 응답시간 측정</h1><div class="sheet"><h2>활성 세션 연동 확인</h2><p>현재 테스트 관리자의 모의 Listing 세션을 조작합니다. 같은 계정의 작업자 창에서 퇴근 차단 및 해제를 확인하세요.</p><button id="start">모의 작업 시작</button><button id="pause">모의 작업 중지</button><output id="sess"></output></div><div class="sheet"><h2>동시 출퇴근 측정</h2><p>합성 작업자의 출근·퇴근을 실제 저장 함수로 실행합니다. 개인 근태 시트와 분리된 새 측정 파일을 만듭니다. 한 브라우저의 병렬 요청 수와 실제 사용자 수를 구분합니다.</p><label>전체 슬롯 <select id="count"><option>4</option><option>40</option><option>80</option></select></label><label>동시 요청 <select id="parallel"><option>1</option><option>5</option><option>10</option></select></label><button class="primary" id="run">측정 시작</button><progress id="progress" value="0" max="1"></progress><p id="status" role="status"></p><pre id="result"></pre><button disabled id="export">측정 결과 JSON 받기</button></div></main>
+<script>
+const el=id=>document.getElementById(id);let result=null;
+for(const [id,action] of [['start','START'],['pause','PAUSE']])el(id).onclick=async()=>{try{el('sess').textContent=await rpc('sandboxSession',action);}catch(e){el('sess').textContent=e.message;}};
+function summary(rows){
+  const stats={};
+  for(const kind of ['IN','OUT']){
+    const group=rows.filter(r=>r.kind===kind),ordered=group.filter(r=>r.ok).map(r=>r.ackMs).sort((a,b)=>a-b);
+    const q=p=>ordered.length?ordered[Math.ceil(ordered.length*p)-1]:null;
+    stats[kind]={n:group.length,succeeded:ordered.length,failed:group.length-ordered.length,p50:q(.5),p95:q(.95),max:q(1)};
+  }return stats;
+}
+el('run').onclick=async()=>{
+  el('run').disabled=true;el('export').disabled=true;el('result').textContent='';
+  const count=+el('count').value,parallel=+el('parallel').value,rows=[];
+  try{
+    el('status').textContent='회차 준비 중';const trial=await rpc('prepareMeasurement',count);
+    el('progress').max=count*2;el('progress').value=0;
+    for(const kind of ['IN','OUT']){
+      let next=0;
+      async function runOne(){
+        while(next<count){
+          const slot=++next,p={kind:kind,day:trial.day,id:trial.day+'/'+kind+'/'+crypto.randomUUID()};
+          const t=performance.now(),row={slot:slot,kind:kind,ok:false};rows.push(row);
+          const saving=rpc('measurePunch',trial.id,slot,p);
+          try{
+            const r=await saving;row.ackMs=Math.round(performance.now()-t);row.serverMs=r.serverMs;row.ok=r.ok&&r.own;
+          }catch(e){row.ackMs=Math.round(performance.now()-t);}
+          el('progress').value++;el('status').textContent='저장 응답 '+el('progress').value+' / '+count*2;
+        }
+      }
+      await Promise.all(Array.from({length:parallel},runOne));
+    }
+    await rpc('finishMeasurement',trial.id);
+    result={time:new Date().toISOString(),context:'Apps Script / synthetic members / one browser',count:count,parallel:parallel,summary:summary(rows),samples:rows};
+    el('result').textContent=JSON.stringify(result.summary,null,2);el('status').textContent='완료 · 브라우저 요청 시작부터 저장 응답까지(ms)';el('export').disabled=false;
+  }catch(e){el('status').textContent=e.message;}finally{el('run').disabled=false;}
+};
+el('export').onclick=()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='attendance-measurement.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+</script></body></html>

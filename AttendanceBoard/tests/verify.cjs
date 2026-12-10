@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),crypto=require('node:crypto');
 const root=path.resolve(__dirname,'..'),app=path.join(root,'AppsScript');
-function context({standalone=false,quickInstall=false}={}){
+function context({standalone=false,quickInstall=false,beforeSetup}={}){
   const books=new Map(),props=new Map();
   let identity='admin@corp.test',failure='',locked=false;
   function book(id){
@@ -27,7 +27,7 @@ function context({standalone=false,quickInstall=false}={}){
   const sandbox={Date,console:{log(){}},SpreadsheetApp:{create:()=>book('book-'+books.size),getActiveSpreadsheet:()=>null,openById:id=>books.get(id),flush(){}},
     Session:{getActiveUser:()=>({getEmail:()=>identity}),getEffectiveUser:()=>({getEmail:()=>identity})},
     PropertiesService:{getScriptProperties:()=>propsAPI},LockService:{getUserLock:()=>({tryLock:()=>true,releaseLock(){}}),getScriptLock:()=>({hasLock:()=>locked,waitLock(){assert(!locked);locked=true;},releaseLock(){locked=false;}})},
-    ScriptApp:{getProjectTriggers:()=>[{getHandlerFunction:()=> 'repairAttendance_'}]},
+    ScriptApp:{AuthMode:{FULL:'FULL'},requireAllScopes(mode){assert.equal(mode,'FULL');},getProjectTriggers:()=>[{getHandlerFunction:()=> 'repairAttendance_'}]},
     Utilities:{getUuid:crypto.randomUUID,formatDate:d=>new Date(+d+32400000).toISOString().slice(0,10),DigestAlgorithm:{SHA_256:'sha256'},computeDigest:(a,s)=>crypto.createHash(a).update(s).digest(),base64EncodeWebSafe:b=>Buffer.from(b).toString('base64url')},
     Sheets:{Spreadsheets:{Values:{batchGet(id,{ranges}){return {valueRanges:ranges.map(range=>{const [name,cells]=range.split('!'),s=books.get(id).getSheetByName(name);
       const match=cells.match(/([A-Z]+)(\d+):([A-Z]+)(\d*)/),col=c=>c.charCodeAt(0)-64,first=Number(match[2]),height=(Number(match[4])||s.getLastRow())-first+1;
@@ -43,6 +43,7 @@ function context({standalone=false,quickInstall=false}={}){
   vm.createContext(sandbox);
   const sourceDir=quickInstall?path.join(root,'QuickInstall'):app;
   for(const file of fs.readdirSync(sourceDir).filter(x=>x.endsWith('.gs')))vm.runInContext(fs.readFileSync(path.join(sourceDir,file),'utf8'),sandbox,{filename:file});
+  if(beforeSetup)beforeSetup(sandbox,books,props);
   sandbox.setupAttendanceBoard();if(!standalone)sandbox.enableSessionSandbox_();sandbox.setupAttendanceBoard();
   return {api:sandbox,book:books.get(props.get('AB_BOOK')),listing:books.get(props.get('AB_SANDBOX_LISTING')),props,as:v=>identity=v,fail:v=>failure=v};
 }
@@ -61,7 +62,37 @@ test('downloaded Code.gs initializes from the documented entry point and reuses 
   v.setupAttendanceBoard();
   assert.equal(f.props.get('AB_BOOK'),id);assert.equal(members.getLastRow(),2);
   v.Session.getActiveUser=()=>({getEmail:()=>'worker@corp.test'});
-  assert.throws(()=>v.setupAttendanceBoard(),/편집기/);
+  assert.throws(()=>v.setupAttendanceBoard(),/로그인 계정과 실행 계정이 다릅니다/);
+});
+test('new spreadsheet-bound editor initializes a separate ledger without changing its container',()=>{
+  let host;
+  const f=context({standalone:true,quickInstall:true,beforeSetup(v){
+    host=v.SpreadsheetApp.create();
+    host.insertSheet('Sheet1');
+    v.SpreadsheetApp.getActiveSpreadsheet=()=>host;
+  }});
+  assert.notEqual(host.getId(),f.book.getId());
+  assert.deepEqual(host.getSheets().map(s=>s.getName()),['Sheet1']);
+  assert.equal(f.book.getSheetByName('MEMBERS').getLastRow(),2);
+});
+test('permission, missing identity and Listing context stop initialization before creating data',()=>{
+  const cases=[
+    [v=>{v.ScriptApp.requireAllScopes=()=>{throw Error('authorization required');};},/authorization required/],
+    [v=>{v.Session.getActiveUser=()=>({getEmail:()=>''});},/회사 계정 이메일/],
+    [v=>{v.Session.getEffectiveUser=()=>({getEmail:()=>''});},/회사 계정 이메일/],
+    [v=>{v.setWorkSessionState=()=>{};},/Listing Board 프로젝트/],
+    [v=>{v.SpreadsheetApp.getActiveSpreadsheet=()=>({getSheetByName:n=>n==='WORK_SESSIONS'});},/Listing Board 프로젝트/]
+  ];
+  for(const [change,expected] of cases){
+    let books,props;
+    assert.throws(()=>context({standalone:true,beforeSetup(v,b,p){books=b;props=p;change(v);}}),expected);
+    assert.equal(books.size,0);assert.equal(props.size,0);
+  }
+  let host;
+  assert.throws(()=>context({standalone:true,beforeSetup(v,b,p){
+    host=v.SpreadsheetApp.create();host.insertSheet('WORK_SESSIONS');p.set('AB_BOOK',host.getId());
+  }}),/AB_BOOK이 Listing Board/);
+  assert.deepEqual(host.getSheets().map(s=>s.getName()),['WORK_SESSIONS']);
 });
 test('new setup is independent and records just the six time-event fields',()=>{
   const f=context({standalone:true}),v=f.api;

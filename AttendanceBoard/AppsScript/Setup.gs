@@ -27,14 +27,25 @@ function table_(book,name,headers) {
 function seed_(sheet,rows) {
   if(sheet.getLastRow()<2 && rows.length) sheet.getRange(2,1,rows.length,rows[0].length).setValues(rows);
 }
+function isListingBook_(book) {
+  return !!book && !!(book.getSheetByName('WORK_SESSIONS') ||
+    (book.getSheetByName('REQUESTS') && book.getSheetByName('CONFIG')));
+}
 function setupAttendanceBoard_() {
-  const email=String(Session.getActiveUser().getEmail()).trim().toLowerCase();
-  if(!email || email!==String(Session.getEffectiveUser().getEmail()).toLowerCase() || SpreadsheetApp.getActiveSpreadsheet()) throw Error('새 독립 Apps Script 편집기에서 실행하세요.');
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  const email=String(Session.getActiveUser().getEmail()||'').trim().toLowerCase();
+  const effective=String(Session.getEffectiveUser().getEmail()||'').trim().toLowerCase();
+  if(!email || !effective) throw Error('회사 계정 이메일을 확인할 수 없습니다. appsscript.json 적용과 이메일 권한 승인을 확인한 뒤 편집기에서 다시 실행하세요.');
+  if(email!==effective) throw Error('로그인 계정과 실행 계정이 다릅니다. 설치할 회사 계정으로 Apps Script 편집기를 열어 실행하세요.');
+  // Setup uses AB_BOOK for data. A spreadsheet-bound editor can run it too.
+  if(typeof setWorkSessionState==='function' || isListingBook_(SpreadsheetApp.getActiveSpreadsheet()))
+    throw Error('Listing Board 프로젝트가 감지되었습니다. Attendance용 프로젝트에서 실행하세요.');
   return withWrite_(function() {
     const p=PropertiesService.getScriptProperties();
-    let id=p.getProperty('AB_BOOK');
-    if(!id){id=SpreadsheetApp.create('Attendance Board').getId();p.setProperty('AB_BOOK',id);}
-    const book=SpreadsheetApp.openById(id);
+    const id=p.getProperty('AB_BOOK');
+    const book=id?SpreadsheetApp.openById(id):SpreadsheetApp.create('Attendance Board');
+    if(id && isListingBook_(book)) throw Error('AB_BOOK이 Listing Board를 가리킵니다. 근태 파일 연결을 확인하세요.');
+    if(!id)p.setProperty('AB_BOOK',book.getId());
     if(!p.getProperty('AB_DOMAIN'))p.setProperty('AB_DOMAIN',email.split('@')[1]);
     book.setSpreadsheetTimeZone(AB_ZONE);
     book.setSpreadsheetLocale('ko_KR');

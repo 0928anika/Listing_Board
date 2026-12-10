@@ -417,7 +417,7 @@ function setNewRequestBaseLinkV1_(requestId,requestRow,requestType,crawlRequired
     : (crawlRequired?getRequiredSheet_(APP_CONFIG.SHEETS.CRAWL_TASKS):getRequiredSheet_(APP_CONFIG.SHEETS.TASKS));
   const gid=taskSheet.getSheetId(),url=ss.getUrl()+'#gid='+gid;
   const rich=SpreadsheetApp.newRichTextValue().setText(String(requestId)).setLinkUrl(url).build();
-  requestSheet.getRange(requestRow,1).setRichTextValue(rich);
+  requestSheet.getRange(requestRow,archiveHeaders['Request ID']).setRichTextValue(rich);
   return true;
 }
 
@@ -434,6 +434,6 @@ function refreshNewRequestIdLinkV1_(requestId,requestRow,requestType,crawlRequir
   if(!fvid)throw new Error('신규 Request 필터 보기를 확인할 수 없습니다.');
   const url=ss.getUrl()+'#gid='+gid+'&fvid='+fvid;
   const rich=SpreadsheetApp.newRichTextValue().setText(String(requestId)).setLinkUrl(url).build();
-  requestSheet.getRange(requestRow,1).setRichTextValue(rich);
+  requestSheet.getRange(requestRow,archiveHeaders['Request ID']).setRichTextValue(rich);
   return true;
 }

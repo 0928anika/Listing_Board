@@ -29,23 +29,23 @@ function getHeaderMap_(sheet) {
 function getDataRows_(sheet) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
+  const idColumn = getHeaderMap_(sheet)['Request ID'] || 1;
   return sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues()
-    .filter(function(row) { return row[0] !== ''; });
+    .filter(function(row) { return row[idColumn - 1] !== ''; });
 }
 
 // Request ID가 있는 행 번호를 찾음. 찾지 못하면 오류를 발생시킴.
 function findRowByRequestId_(sheet, requestId) {
-  const finder = sheet.getRange(2, 1, Math.max(sheet.getLastRow() - 1, 1), 1)
+  const finder = sheet.getRange(2, getHeaderMap_(sheet)['Request ID'], Math.max(sheet.getLastRow() - 1, 1), 1)
     .createTextFinder(String(requestId)).matchEntireCell(true).findNext();
   if (!finder) throw new Error('Request ID를 찾을 수 없습니다: ' + requestId);
   return finder.getRow();
 }
 
 // 현재 REQUESTS의 가장 큰 순번 다음 번호로 REQ-001 형식의 ID를 생성함.
-function createRequestId_() {
-  const sheet = getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS);
+function createRequestId_(sheet, idColumn) {
   if (sheet.getLastRow() < 2) return APP_CONFIG.REQUEST_ID_PREFIX + '-001';
-  const ids = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getDisplayValues();
+  const ids = sheet.getRange(2, idColumn, sheet.getLastRow() - 1, 1).getDisplayValues();
   let maxNumber = 0;
   ids.forEach(function(row) {
     const match = String(row[0] || '').match(/^REQ-(\d+)$/);
@@ -64,7 +64,8 @@ function migrateRequestIdsToSimpleFormat() {
     const lastRequestRow = requestSheet.getLastRow();
     if (lastRequestRow < 2) return { ok: true, converted: 0 };
 
-    const requestIds = requestSheet.getRange(2, 1, lastRequestRow - 1, 1).getDisplayValues();
+    const idColumn = getHeaderMap_(requestSheet)['Request ID'];
+    const requestIds = requestSheet.getRange(2, idColumn, lastRequestRow - 1, 1).getDisplayValues();
     const mapping = {};
     let maxNumber = 0;
     requestIds.forEach(function(row) {
@@ -83,7 +84,7 @@ function migrateRequestIdsToSimpleFormat() {
       converted += 1;
       return [newId];
     });
-    requestSheet.getRange(2, 1, newRequestIds.length, 1).setValues(newRequestIds);
+    requestSheet.getRange(2, idColumn, newRequestIds.length, 1).setValues(newRequestIds);
 
     const taskSheet = getRequiredSheet_(APP_CONFIG.SHEETS.TASKS);
     if (taskSheet.getLastRow() > 1) {

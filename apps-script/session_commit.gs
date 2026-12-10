@@ -188,8 +188,8 @@ function runSessionPostProcessing_(id,executionContext){
     const now=new Date(),table=readSessionRequestRecords_(receipt.affected);
     const record=table.byId[receipt.requestId][0],h=table.headers,current=normalizeRequestStatusV2_(opsValue_(record.values,h,'Status'));
     const session=rows.find(function(row){return String(row[0])===receipt.sessionId;});
-    if(receipt.action==='START'){
-      const firstStart=rows.filter(function(row){return String(row[2])===receipt.requestId&&row[5] instanceof Date;}).reduce(function(first,row){return row[5]<first?row[5]:first;},session[5]);
+    if(receipt.action==='START'&&['3P','2P'].includes(receipt.stage)){
+      const firstStart=rows.filter(function(row){return String(row[2])===receipt.requestId&&['3P','2P'].includes(String(row[3]))&&row[5] instanceof Date;}).reduce(function(first,row){return row[5]<first?row[5]:first;},session[5]);
       if(h['Started At']&&!opsValue_(record.values,h,'Started At')){table.sheet.getRange(record.row,h['Started At']).setValue(firstStart).setNumberFormat('yyyy-mm-dd hh:mm');record.values[h['Started At']-1]=firstStart;}
       if([APP_CONFIG.STATUS.DONE,APP_CONFIG.STATUS.DROP,APP_CONFIG.STATUS.ON_HOLD,APP_CONFIG.STATUS.ONGOING].indexOf(current)<0){table.sheet.getRange(record.row,h.Status).setValue(APP_CONFIG.STATUS.ONGOING);record.values[h.Status-1]=APP_CONFIG.STATUS.ONGOING;}
     }

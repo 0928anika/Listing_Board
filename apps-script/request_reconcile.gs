@@ -55,6 +55,13 @@ function planReconcileSessions_(id,records,now){
     if(!String(r[0]||'').trim())result.manualSessions++;
     const stage=String(r[3]||''),status=String(r[4]||'');
     if(!String(r[1]||'').trim()||['3P','2P','CRAWL','BARCODE'].indexOf(stage)<0){warning(record,'IDENTITY','Worker 또는 Stage 확인 필요');result.workTimeBlocked=true;return;}
+    if(stage==='CRAWL' && status==='SUPERSEDED')return;
+    if(stage==='CRAWL' && status==='SUBMITTED'){
+      // 제출 기록에는 시작 시각과 소요시간이 없으며 Work Time에 더하지 않습니다.
+      result.endedSessions++;
+      if(!date(r[6])||!count(r[12]))warning(record,'CRAWL_RESULT','크롤링 완료 시각 또는 제출 VI를 확인해 주세요.');
+      return;
+    }
     if(status==='ACTIVE'){
       result.activeSessions++;
       if(!date(r[5])||r[5]>now||r[6]!==''&&r[6]!=null){warning(record,'ACTIVE_TIME','ACTIVE 시작 시각 또는 종료 시각 확인 필요');result.workTimeBlocked=true;return;}

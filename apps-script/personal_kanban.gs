@@ -347,6 +347,7 @@ function getWorkSessionSnapshot_(readOnly,providedRows) {
     const requestId = String(row[2] || '');
     const stage = String(row[3] || '');
     if (!worker || !requestId || !stage) return;
+    if (stage==='CRAWL' && ['SUBMITTED','SUPERSEDED'].includes(String(row[4]))) return;
     const key = worker + '\n' + requestId + '\n' + stage;
     if (!map[key]) map[key] = {
       worker: worker, requestId: requestId, stage: stage,
@@ -414,7 +415,8 @@ function setWorkSessionStateLegacy_(payload,nativeEdit,commitContext) {
       : String(val('Active Assignees')||'').split(',').map(function(value) { return value.trim(); }).filter(Boolean);
     if (action==='START'&&participants.indexOf(worker) < 0) throw new Error(worker + ' 작업자는 이 요청에 배정되어 있지 않습니다.');
     validateWorkStage_(requestType, stage);
-    if(action==='START'&&stage==='CRAWL' && (!headers['크롤링 단계'] || String(val('크롤링 단계'))==='CRAWL_COMPLETED')) throw new Error('크롤링 작업을 시작할 수 없는 요청입니다.');
+    if(action==='START'&&stage==='CRAWL') throw Error('크롤링은 시작 없이 결과를 바로 제출해 주세요.');
+    if(action==='START'&&val('크롤링 필요')===true&&val('크롤링 단계')!=='CRAWL_COMPLETED') throw Error('크롤링 결과 제출 후 리스팅을 시작해 주세요.');
     const sheet = commitContext?commitContext.sheet:ensureWorkSessionsSheet_();
     const rows = commitContext?commitContext.rows:workSessionRows_();
     const now = new Date();
@@ -769,8 +771,9 @@ function goToMyWorkRows(requestId, stage, worker) {
   const row = findRowByRequestId_(requestSheet, requestId);
   const requestType = String(requestSheet.getRange(row, headers['Request Type']).getValue() || '3P Listing');
   validateWorkStage_(requestType, stage);
-  const use2PSheet = stage === '2P' && requestType === '2P Lite 전환';
-  const sheet = getRequiredSheet_(use2PSheet ? APP_CONFIG.SHEETS.TASKS_2P : APP_CONFIG.SHEETS.TASKS);
+  const crawl = headers['크롤링 필요'] && requestSheet.getRange(row, headers['크롤링 필요']).getValue() === true;
+  const sheet = getRequiredSheet_(requestType === '2P Lite 전환' ? APP_CONFIG.SHEETS.TASKS_2P :
+    (crawl ? APP_CONFIG.SHEETS.CRAWL_TASKS : APP_CONFIG.SHEETS.TASKS));
   if (sheet.getLastRow() < 2) throw new Error('이동할 작업 행이 없습니다.');
   const h = getHeaderMap_(sheet), values = getDataRows_(sheet);
   const assigneeHeader=stage+' Assignee',completedHeader=stage+' Completed';

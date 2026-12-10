@@ -6,7 +6,7 @@ return withOpsDocumentLock_(function(){
   const sheet = getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS);
   const headers = getHeaderMap_(sheet);
   const requestedAt = new Date();
-  const requestId = createRequestId_(requestedAt);
+  const requestId = createRequestId_(sheet, headers['Request ID']);
   const row = new Array(sheet.getLastColumn()).fill('');
 
   function put_(header, value) {
@@ -31,12 +31,14 @@ return withOpsDocumentLock_(function(){
   put_('Submission ID', requestData.submissionId || '');
   put_('Submission File Name', requestData.submissionFileName || '');
   put_('Source', requestData.source || '');
+  put_('모델컷 가능', requestData.modelCutAllowed || '');
+  put_('옵션 위임', requestData.optionDelegated || '');
   put_('A코드', requestData.aCode || '');
   put_('자료 준비 상태', requestData.preparationStatus || '');
   put_('크롤링 필요', requestData.crawlRequired === true);
   put_('크롤링 단계', requestData.crawlStage || '');
 
-  const targetRow = findFirstEmptyRequestRow_(sheet);
+  const targetRow = findFirstEmptyRequestRow_(sheet, headers['Request ID']);
   if(!headers.Status)throw Error("REQUESTS Status 헤더가 없습니다.");
   if(targetRow>sheet.getMaxRows())sheet.insertRowsAfter(sheet.getMaxRows(),targetRow-sheet.getMaxRows());
   applyRequestStatusRange_(sheet,targetRow,headers.Status,1);
@@ -104,11 +106,11 @@ function assertAllowedStatus_(status) {
 
 // 미리 채워진 수식이나 서식 때문에 마지막 행이 커져 있어도
 // Request ID가 비어 있는 첫 번째 데이터 행을 찾아 반환함.
-function findFirstEmptyRequestRow_(sheet) {
+function findFirstEmptyRequestRow_(sheet, idColumn) {
   const firstDataRow = 2;
   const lastRowToCheck = Math.max(sheet.getLastRow(), firstDataRow);
   const requestIds = sheet
-    .getRange(firstDataRow, 1, lastRowToCheck - firstDataRow + 1, 1)
+    .getRange(firstDataRow, idColumn, lastRowToCheck - firstDataRow + 1, 1)
     .getDisplayValues();
 
   for (let index = 0; index < requestIds.length; index += 1) {
@@ -171,6 +173,10 @@ function applyRequestTimingV12_(sheet, rowNumber, headers, nextStatus, previousS
   }
 
   writeRequestStatuses_(sheet,rowNumber,headers['Status'],[nextStatus]);
-  sheet.getRange(rowNumber, headers['Started At'], 1, 4).setNumberFormat('yyyy-mm-dd hh:mm');
-  sheet.getRange(rowNumber, headers['Blocked Time (Hours)'], 1, 3).setNumberFormat('0.00 "h"');
+  ['Started At','Blocked At','Resumed At','Completed At'].forEach(function(name){
+    sheet.getRange(rowNumber, headers[name]).setNumberFormat('yyyy-mm-dd hh:mm');
+  });
+  ['Blocked Time (Hours)','Lead Time (Hours)','Work Time (Hours)'].forEach(function(name){
+    sheet.getRange(rowNumber, headers[name]).setNumberFormat('0.00 "h"');
+  });
 }

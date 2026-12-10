@@ -4,7 +4,7 @@ function showCombinedIntakeSidebar() {
     .setTitle('신규 Listing 요청');
   SpreadsheetApp.getUi().showModalDialog(
     html.setWidth(1200).setHeight(760),
-    '신규 Listing 요청 + Task 등록'
+    '신규 Listing 요청'
   );
 }
 
@@ -71,9 +71,10 @@ function applyNodeACodeConfigUpdate() {
 function ensureRequestIntakeMetadataColumnsV2_() {
   const sheet = getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS);
   const headers = getHeaderMap_(sheet);
-  ['Source','A코드','원본 요청 파일','자료 준비 상태','크롤링 필요','크롤링 단계','크롤링 결과 파일','크롤링 작업자','크롤링 완료일','Submission ID','Submission File Name'].forEach(function(name) {
+  ['Source','A코드','원본 요청 파일','자료 준비 상태','크롤링 필요','크롤링 단계','크롤링 결과 파일','크롤링 작업자','크롤링 완료일','Submission ID','Submission File Name','모델컷 가능','옵션 위임'].forEach(function(name) {
     if (headers[name]) return;
     const column = sheet.getLastColumn() + 1;
+    if (column > sheet.getMaxColumns()) sheet.insertColumnsAfter(column - 1, 1);
     sheet.getRange(1,column).setValue(name).setBackground('#263650').setFontColor('#FFFFFF').setFontWeight('bold');
     headers[name] = column;
   });
@@ -163,8 +164,8 @@ function intakePriceCellValueV1_(value) {
   const text=String(value==null?'':value).trim();
   const numeric=text.replace(/[\s,₩원%]/g,'');
   if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(numeric) && Number.isFinite(Number(numeric))) return Number(numeric);
-  // 자유 입력 문구가 '='로 시작해도 시트 수식으로 실행하지 않음.
-  return text.charAt(0)==='=' ? "'"+text : text;
+  // sessionCell_ stores text as stringValue, including a leading equals sign.
+  return text;
 }
 
 function submissionIdV1_(value) {
@@ -206,29 +207,38 @@ function trashSubmissionOriginalV1_(fileUrl,fileName) {
   while(files.hasNext())files.next().setTrashed(true);
 }
 
+// 제출 식별자 열만 검색하고 일치한 요청 한 행만 읽습니다.
+function intakeMatchingRows_(sheet, column, value) {
+  const count = sheet.getLastRow() - 1;
+  if (count <= 0) return [];
+  return sheet.getRange(2, column, count, 1).createTextFinder(value)
+    .matchEntireCell(true).matchCase(true).useRegularExpression(false).findAll();
+}
+
 // Script Lock을 이미 보유한 상태에서 Submission 저장 상태를 판별/롤백함.
 function resolveCombinedListingSubmissionLockedV1_(id) {
     const requestSheet=getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS),headers=getHeaderMap_(requestSheet);
     if(!headers['Submission ID'])return {state:'FAILED'};
-    const rows=requestSheet.getLastRow()>1?requestSheet.getRange(2,1,requestSheet.getLastRow()-1,requestSheet.getLastColumn()).getValues():[];
-    const found=[];rows.forEach(function(row,index){if(String(row[headers['Submission ID']-1]||'')===id)found.push({row:index+2,values:row});});
+    const found=intakeMatchingRows_(requestSheet,headers['Submission ID'],id);
     if(!found.length)return {state:'FAILED'};
-    if(found.length!==1)throw new Error('동일 Submission ID가 여러 요청에 존재하여 안전상 삭제하지 않았습니다. 관리자에게 문의해 주세요.');
-    const record=found[0],value=function(name){return headers[name]?record.values[headers[name]-1]:'';},requestId=String(value('Request ID')||'');
-    const sameRequestId=rows.filter(function(row){return String(row[headers['Request ID']-1]||'')===requestId;}).length;
-    if(!requestId||sameRequestId!==1)throw new Error('Request ID 매핑이 유일하지 않아 안전상 삭제하지 않았습니다. 관리자에게 문의해 주세요.');
+    if(found.length!==1)throw new Error('같은 Submission ID가 여러 요청에 있습니다.');
+    const row=found[0].getRow(),values=requestSheet.getRange(row,1,1,requestSheet.getLastColumn()).getValues()[0];
+    const value=name=>headers[name]?values[headers[name]-1]:'',requestId=String(value('Request ID')||'');
+    if(!requestId||intakeMatchingRows_(requestSheet,headers['Request ID'],requestId).length!==1)throw new Error('Request ID가 없거나 중복되었습니다.');
     const requestType=String(value('Request Type')||''),crawlRequired=value('크롤링 필요')===true,totalVi=Number(value('Total VI')||0);
+    const fileSaved=!!String(value('원본 요청 파일')||'');
+    // 원본 링크 기록으로 크롤링 접수가 완료됩니다. 응답 재확인 시 작업자의 결과를 보존합니다.
+    if(crawlRequired && fileSaved) return {state:'COMPLETE',ok:true,requestId:requestId,createdCount:0,crawlRequired:true,requestLinkCreated:true};
     const taskState=submissionTaskRowsV1_(requestId),expected=crawlRequired?0:totalVi;
     const expectedSheet=requestType==='2P Lite 전환'?APP_CONFIG.SHEETS.TASKS_2P:(crawlRequired?APP_CONFIG.SHEETS.CRAWL_TASKS:APP_CONFIG.SHEETS.TASKS);
     const totalTasks=taskState.names.reduce(function(total,name){return total+taskState.counts[name];},0);
-    const fileSaved=!!String(value('원본 요청 파일')||'');
     if(fileSaved&&totalTasks===expected&&taskState.counts[expectedSheet]===expected) {
       return {state:'COMPLETE',ok:true,requestId:requestId,createdCount:expected,crawlRequired:crawlRequired,requestLinkCreated:true};
     }
     // 삭제 범위는 유일한 Submission ID에서 역참조한 Request ID로만 제한함.
     deleteSubmissionTaskRowsV1_(taskState);
     trashSubmissionOriginalV1_(value('원본 요청 파일'),value('Submission File Name'));
-    requestSheet.deleteRow(record.row);
+    requestSheet.deleteRow(row);
     logActivity_(requestId,'SUBMISSION_PARTIAL_ROLLBACK','',JSON.stringify({submissionId:id,taskCounts:taskState.counts,fileSaved:fileSaved}));
     return {state:'ROLLED_BACK_PARTIAL',requestId:requestId};
 }
@@ -254,15 +264,15 @@ function finalizeCombinedListingPresentationV1_(submissionId) {
   try {
     const requestSheet=getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS),headers=getHeaderMap_(requestSheet);
     if(!headers['Submission ID'])throw new Error('Submission ID 열이 없습니다.');
-    const rows=requestSheet.getLastRow()>1?requestSheet.getRange(2,1,requestSheet.getLastRow()-1,requestSheet.getLastColumn()).getValues():[];
-    const found=[];rows.forEach(function(row,index){if(String(row[headers['Submission ID']-1]||'')===id)found.push({row:index+2,values:row});});
+    const found=intakeMatchingRows_(requestSheet,headers['Submission ID'],id);
     if(found.length!==1)throw new Error('후처리할 요청을 유일하게 확인할 수 없습니다.');
-    const record=found[0],value=function(name){return headers[name]?record.values[headers[name]-1]:'';};
+    const row=found[0].getRow(),values=requestSheet.getRange(row,1,1,requestSheet.getLastColumn()).getValues()[0];
+    const value=name=>headers[name]?values[headers[name]-1]:'';
     const requestId=String(value('Request ID')||''),requestType=String(value('Request Type')||''),crawlRequired=value('크롤링 필요')===true;
-    const taskState=submissionTaskRowsV1_(requestId);
     // 클릭 가능한 필터 링크를 먼저 확정하고, 상대적으로 느린 Task 컨트롤은 그 다음 적용함.
-    const linked=refreshNewRequestIdLinkV1_(requestId,record.row,requestType,crawlRequired);
+    const linked=refreshNewRequestIdLinkV1_(requestId,row,requestType,crawlRequired);
     if(!crawlRequired){
+      const taskState=submissionTaskRowsV1_(requestId);
       const taskName=requestType==='2P Lite 전환'?APP_CONFIG.SHEETS.TASKS_2P:APP_CONFIG.SHEETS.TASKS;
       const sheet=getRequiredSheet_(taskName),indices=taskState.rowsBySheet[taskName].slice().sort(function(a,b){return a-b;}),runs=[];
       indices.forEach(function(index){const last=runs[runs.length-1];if(last&&last.end===index)last.end=index+1;else runs.push({start:index,end:index+1});});
@@ -283,24 +293,32 @@ function submitCombinedListingRequest(payload) {
   const brand = String(payload.brand || '').trim();
   const priority = String(payload.priority || '').trim() || 'NORMAL';
   const notes = String(payload.notes || '').trim();
-  const requestType = String(payload.requestType || '3P Listing');
+  const requestType = String(payload.requestType || '');
+  if (!['3P Listing','3P Listing 후 2P Lite 전환','2P Lite 전환'].includes(requestType)) throw Error('요청 유형을 선택해 주세요.');
+  const isTwoPOnly = requestType === '2P Lite 전환';
+  if (!isTwoPOnly && !['YES','NO'].includes(payload.modelCutAllowed)) throw Error('모델컷 사용 가능 여부를 선택해 주세요.');
+  if (!isTwoPOnly && !['YES','NO'].includes(payload.optionDelegated)) throw Error('등록할 옵션 범위를 선택해 주세요.');
   const node = String(payload.node || '').trim();
   const aCode = String(payload.aCode || '').trim();
-  const isTwoPOnly = requestType === '2P Lite 전환';
   const source = isTwoPOnly ? '' : String(payload.source || '').trim();
   const originalFile = payload.originalFile || null;
   const submissionId = submissionIdV1_(payload.submissionId);
   const rawItems = Array.isArray(payload.items) ? payload.items : [];
-  const items = rawItems.map(function(item) {
+  const crawlRequired = !isTwoPOnly;
+  const mode = isTwoPOnly ? 'standard' : payload.uploadMode;
+  if (!['standard','crawl'].includes(mode)) throw Error('3P 업로드 양식을 선택해 주세요.');
+  // 3P 표준양식은 AM 화면에서 검증하고 원본 파일과 확장된 VI 개수만 전송합니다.
+  const count = isTwoPOnly ? rawItems.length : payload.previewVi;
+  if (mode === 'standard' && (!Number.isSafeInteger(count) || count < 1)) throw Error('표준 양식에서 상품 데이터를 확인해 주세요.');
+  if (mode === 'standard' && count > 3100) throw Error('요청을 3,100 VI 이하로 나누어 등록해 주세요.');
+  const items = (isTwoPOnly ? rawItems : []).map(function(item) {
     if (!Array.isArray(item)) return item;
-    if (isTwoPOnly) return {
+    return {
       vendorProductId:item[0], productId:item[1], option3pId:item[2], barcode:item[3],
       vendorProductCode:item[4], coupangDisplayName:item[5], vendorRegisteredName:item[6],
       registeredOptionName:item[7]
     };
-    return {productCode:item[0], productName:item[1], size:item[2], color:item[3], salePrice:item[4], discountPrice:item[5]};
   });
-  const crawlRequired = !isTwoPOnly && (payload.crawlRequired === true || items.length === 0);
   const intakeConfig = getCombinedIntakeBootstrapData();
 
   if (!requester) throw new Error('요청자를 입력해 주세요.');
@@ -312,17 +330,6 @@ function submitCombinedListingRequest(payload) {
   if (allowedACodes.length && allowedACodes.indexOf(aCode) < 0) throw new Error('선택한 Node에 등록된 A코드를 선택해 주세요.');
   if (!isTwoPOnly && !source) throw new Error('Source를 입력해 주세요.');
   if (!originalFile) throw new Error('요청 원본 파일을 업로드해 주세요.');
-  if (!crawlRequired && !items.length) throw new Error('표준 양식 파일에서 상품 데이터를 찾지 못했습니다.');
-
-  if (!crawlRequired) items.forEach(function(item, index) {
-    if (!isTwoPOnly) {
-      const required3P = [item.productCode, item.productName, item.size, item.color, item.salePrice, item.discountPrice];
-      if (required3P.some(function(value) { return String(value == null ? '' : value).trim() === ''; })) {
-        throw new Error((index + 1) + '번째 상품의 필수값 6개를 모두 입력해 주세요.');
-      }
-    }
-  });
-
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('다른 사용자의 등록을 처리 중입니다. 잠시 후 다시 시도해 주세요.');
   try {
@@ -334,6 +341,7 @@ function submitCombinedListingRequest(payload) {
       requester: requester, brand: brand, priority: priority, assignee: '',
       node: node, requestType: requestType, totalVi: crawlRequired ? 0 : items.length, notes: notes,
       submissionId:submissionId,submissionFileName:'',source:source,aCode:aCode,
+      modelCutAllowed:isTwoPOnly?'':payload.modelCutAllowed,optionDelegated:isTwoPOnly?'':payload.optionDelegated,
       preparationStatus:crawlRequired?'크롤링 담당자 배정 필요':'바로 리스팅 가능',
       crawlRequired:crawlRequired,crawlStage:crawlRequired?'CRAWL_REQUESTED':'N/A',
       returnDetails:true,skipRefresh: true
@@ -349,7 +357,7 @@ function submitCombinedListingRequest(payload) {
 
     if (crawlRequired) {
       logActivity_(requestId, 'CRAWL_REQUEST_CREATED', '', 'VI 미확정 | ' + requestType);
-    } else if (isTwoPOnly) {
+    } else {
       const twoPLayout = getTwoPTaskLayoutV8_();
       const sheet2P = twoPLayout.sheet;
       const h2P = twoPLayout.headers;
@@ -370,26 +378,8 @@ function submitCombinedListingRequest(payload) {
       const target2P = Math.max(sheet2P.getLastRow() + 1, 2);
       ensureTaskFilterCapacity_(sheet2P,target2P+rows2P.length-1);
       sheet2P.getRange(target2P, 1, rows2P.length, width2P).setValues(rows2P);
-    } else {
-      const sheet3P = getRequiredSheet_(APP_CONFIG.SHEETS.TASKS);
-      const h3P = getHeaderMap_(sheet3P), width3P = sheet3P.getLastColumn();
-      const rows3P = items.map(function(item, index) {
-        const internalId = requestId + '-VI-' + String(index + 1).padStart(3, '0');
-        return buildIntakeTaskRowV1_(h3P,width3P,{
-          'Request ID':requestId,'품번':String(item.productCode).trim(),'등록상품명':String(item.productName).trim(),
-          '사이즈':String(item.size).trim(),'색상':String(item.color).trim(),'판매가':intakePriceCellValueV1_(item.salePrice),
-          '정상가':intakePriceCellValueV1_(item.discountPrice),'Brand':brand,'3P Assignee':'','3P Completed':false,
-          '2P Assignee':requestType === '3P Listing' ? 'N/A' : '',
-          '2P Completed':requestType === '3P Listing' ? 'N/A' : false,
-          'VI Status':'VALID','Invalid Reason':'','Work Status':'작업 대기','Internal Task ID':internalId
-        },sheet3P.getName());
-      });
-      const target3P = Math.max(sheet3P.getLastRow() + 1, 2);
-      ensureTaskFilterCapacity_(sheet3P,target3P+rows3P.length-1);
-      sheet3P.getRange(target3P, 1, rows3P.length, width3P).setValues(rows3P);
+      logActivity_(requestId, 'REQUEST_AND_TASKS_CREATED', '', items.length + ' tasks | ' + requestType);
     }
-
-    logActivity_(requestId, 'REQUEST_AND_TASKS_CREATED', '', items.length + ' tasks | ' + requestType);
     return {ok:true, requestId:requestId, createdCount:items.length, crawlRequired:crawlRequired,requestLinkCreated:false};
   } finally {
     lock.releaseLock();
@@ -424,6 +414,8 @@ function showCrawlResultDialogForRequest(requestId,worker) {
 function getPendingCrawlRequests() {
   const sheet = getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS), h = getHeaderMap_(sheet);
   return getDataRows_(sheet).filter(function(row){
+    const status=normalizeRequestStatusV2_(row[h.Status-1]);
+    if ([APP_CONFIG.STATUS.DONE,APP_CONFIG.STATUS.DROP,APP_CONFIG.STATUS.ON_HOLD].includes(status)) return false;
     return h['크롤링 필요'] && row[h['크롤링 필요']-1] === true && String(row[h['크롤링 단계']-1]||'') !== 'CRAWL_COMPLETED';
   }).map(function(row){return {
     requestId:String(row[h['Request ID']-1]||''), brand:String(row[h['Brand']-1]||''),
@@ -465,7 +457,8 @@ function submitCrawlResult(payload) {
     if (String(requestSheet.getRange(requestRow,requestHeaders['크롤링 단계']).getValue()) === 'CRAWL_COMPLETED') throw new Error('이미 결과 등록이 완료된 요청입니다.');
     const assignedCrawlWorker=String(requestSheet.getRange(requestRow,requestHeaders['크롤링 작업자']).getValue()||'');
     if (assignedCrawlWorker && assignedCrawlWorker!==crawlWorker) throw new Error('이 요청은 '+assignedCrawlWorker+' 작업자에게 배정되어 있습니다.');
-    const node=String(requestSheet.getRange(requestRow,requestHeaders['Node']).getValue()||'').trim();
+    const status=normalizeRequestStatusV2_(requestSheet.getRange(requestRow,requestHeaders.Status).getValue());
+    if ([APP_CONFIG.STATUS.DONE,APP_CONFIG.STATUS.DROP,APP_CONFIG.STATUS.ON_HOLD].includes(status)) throw Error('현재 상태에서는 크롤링 결과를 제출할 수 없습니다.');
     const brand=String(requestSheet.getRange(requestRow,requestHeaders['Brand']).getValue()||'');
     const requestType=String(requestSheet.getRange(requestRow,requestHeaders['Request Type']).getValue()||'3P Listing');
     const h=ensureRequestIntakeMetadataColumnsV2_();
@@ -478,20 +471,80 @@ function submitCrawlResult(payload) {
       'VI Status':'VALID','Invalid Reason':'','Work Status':'작업 대기',
       'Internal Task ID':payload.requestId+'-CR-VI-'+String(index+1).padStart(3,'0')
     },taskSheet.getName());});
-    const resultFile=saveOriginalRequestFileV2_(payload.originalFile,payload.requestId+'_CRAWL');
+    const sessions=ensureWorkSessionsSheet_();
+    assertWorkSessionViSchema_(sessions);
     const target=Math.max(taskSheet.getLastRow()+1,2);
     ensureTaskFilterCapacity_(taskSheet,target+rows.length-1);
-    taskSheet.getRange(target,1,rows.length,taskWidth).setValues(rows);
-    applyNewTaskControlsV2_(taskSheet,target,rows.length,requestType);
-    requestSheet.getRange(requestRow,h['Total VI']).setValue(rows.length);
-    requestSheet.getRange(requestRow,h['크롤링 단계']).setValue('CRAWL_COMPLETED');
-    requestSheet.getRange(requestRow,h['자료 준비 상태']).setValue('크롤링 완료 · 3P 리스팅 가능');
-    requestSheet.getRange(requestRow,h['크롤링 결과 파일']).setValue(resultFile.getUrl()).setNote(resultFile.getUrl());
-    requestSheet.getRange(requestRow,h['크롤링 작업자']).setValue(crawlWorker);
-    requestSheet.getRange(requestRow,h['크롤링 완료일']).setValue(new Date()).setNumberFormat('yyyy-mm-dd hh:mm');
-    if (typeof pauseActiveStageSessions_==='function') pauseActiveStageSessions_(payload.requestId,'CRAWL',new Date(),'크롤링 결과 제출 완료');
-    if (typeof bumpMyWorkSidebarRevisionV2_==='function') bumpMyWorkSidebarRevisionV2_([crawlWorker]);
-    logActivity_(payload.requestId,'CRAWL_RESULT_CREATED','',rows.length+' VI');
+    const now=new Date(),tz=SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+    const updates=[{updateCells:{start:{sheetId:taskSheet.getSheetId(),rowIndex:target-1,columnIndex:0},
+      rows:rows.map(row=>({values:row.map(value=>sessionCell_(value,tz))})),fields:'userEnteredValue'}}];
+    // 태스크와 검증 규칙도 제출 기록과 한 번에 저장합니다.
+    const config=getRequiredSheet_(APP_CONFIG.SHEETS.CONFIG),col=columnLetterV4_(getHeaderMap_(config).Worker||3);
+    const workers={type:'ONE_OF_RANGE',values:[{userEnteredValue:"='"+config.getName().replace(/'/g,"''")+"'!"+col+'2:'+col}]};
+    function validation(name,condition){
+      const column=taskHeaders[name];
+      updates.push({setDataValidation:{range:{sheetId:taskSheet.getSheetId(),startRowIndex:target-1,endRowIndex:target-1+rows.length,
+        startColumnIndex:column-1,endColumnIndex:column},rule:{condition:condition,strict:true,showCustomUi:true}}});
+    }
+    validation('VI Status',{type:'ONE_OF_LIST',values:[{userEnteredValue:'VALID'},{userEnteredValue:'INVALID'}]});
+    (requestType==='3P Listing'?['3P']:['3P','2P']).forEach(stage=>{
+      validation(stage+' Assignee',workers);
+      validation(stage+' Completed',{type:'BOOLEAN'});
+    });
+    function requestCell(name,value,withNote){
+      const cell=sessionCell_(value,tz);
+      let fields='userEnteredValue';
+      if(value instanceof Date)fields+=',userEnteredFormat.numberFormat';
+      if(withNote){cell.note=value;fields+=',note';}
+      updates.push({updateCells:{start:{sheetId:requestSheet.getSheetId(),rowIndex:requestRow-1,columnIndex:h[name]-1},
+        rows:[{values:[cell]}],fields:fields}});
+    }
+    requestCell('Total VI',rows.length);
+    requestCell('크롤링 단계','CRAWL_COMPLETED');
+    requestCell('자료 준비 상태','크롤링 완료 · 3P 리스팅 가능');
+    requestCell('크롤링 작업자',crawlWorker);
+    requestCell('크롤링 완료일',now);
+    const user=workSessionUser_(),history=workSessionRows_();
+    let hasListingStart=false,receiptRow=0;
+    history.forEach(function(r,i){
+      if(String(r[2])!==payload.requestId)return;
+      if(['3P','2P'].includes(r[3])&&r[5] instanceof Date)hasListingStart=true;
+      if(r[3]!=='CRAWL'||r[4]!=='ACTIVE')return;
+      if(!receiptRow && r[1]===crawlWorker){receiptRow=i+2;return;}
+      // Reassigned legacy timers keep their history without accruing time on submission.
+      updates.push({updateCells:{start:{sheetId:sessions.getSheetId(),rowIndex:i+1,columnIndex:4},
+        rows:[{values:[sessionCell_('SUPERSEDED',tz)]}],fields:'userEnteredValue'}});
+    });
+    if(!hasListingStart){
+      requestCell('Started At','');
+      if(status===APP_CONFIG.STATUS.ONGOING)requestCell('Status',APP_CONFIG.STATUS.TO_DO);
+    }
+    const session=['WS-CRAWL-'+payload.requestId,crawlWorker,payload.requestId,'CRAWL','SUBMITTED','',now,'',user,'크롤링 결과 제출','',rows.length,rows.length];
+    if(receiptRow){
+      // Convert this worker's open legacy timer to a receipt. Preserve its session ID.
+      updates.push({updateCells:{start:{sheetId:sessions.getSheetId(),rowIndex:receiptRow-1,columnIndex:4},
+        rows:[{values:session.slice(4).map(value=>sessionCell_(value,tz))}],fields:'userEnteredValue'}});
+      updates.push({repeatCell:{range:{sheetId:sessions.getSheetId(),startRowIndex:receiptRow-1,endRowIndex:receiptRow,
+        startColumnIndex:6,endColumnIndex:7},cell:{userEnteredFormat:{numberFormat:{type:'DATE_TIME',pattern:'yyyy-mm-dd hh:mm:ss'}}},
+        fields:'userEnteredFormat.numberFormat'}});
+    }
+    const resultFile=saveOriginalRequestFileV2_(payload.originalFile,payload.requestId+'_CRAWL');
+    const resultUrl=resultFile.getUrl();
+    requestCell('크롤링 결과 파일',resultUrl,true);
+    try{
+      commitSessionRows_(sessions,[],receiptRow?null:session,{extraRequests:updates});
+    }catch(error){
+      // Read through the Sheets API to confirm whether a lost response already committed.
+      const column=columnLetterV4_(h['크롤링 결과 파일']),cell=column+requestRow;
+      const range="'"+requestSheet.getName().replace(/'/g,"''")+"'!"+cell+':'+cell;
+      const readBack=Sheets.Spreadsheets.Values.batchGet(SpreadsheetApp.getActiveSpreadsheet().getId(),{ranges:[range]});
+      const saved=((readBack.valueRanges[0].values||[])[0]||[])[0];
+      if(saved!==resultUrl){resultFile.setTrashed(true);throw error;}
+    }
+    try{
+      bumpMyWorkSidebarRevisionV2_([crawlWorker]);
+      logActivity_(payload.requestId,'CRAWL_RESULT_CREATED','',rows.length+' VI');
+    }catch(error){console.error('크롤링 제출 후처리: '+String(error));}
     return {ok:true,requestId:payload.requestId,createdCount:rows.length};
   } finally { lock.releaseLock(); }
 }

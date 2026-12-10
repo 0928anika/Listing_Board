@@ -31,7 +31,7 @@ function workSessionViSource_(requestId,context) {
   return source;
 }
 function completedViForWorkSession_(worker,requestId,stage,context) {
-  // CRAWL preparation measures time, not completed listing VI.
+  // Submitted crawl volume is stored on its receipt, independently of listing checkboxes.
   // Stage 3P on CRAWL_3P_TASKS follows the usual request source adapter.
   if(stage!=='3P'&&stage!=='2P')return null;
   const source=workSessionViSource_(requestId,context),m=context.index[source][String(requestId)],w=m&&m.workers[String(worker)];

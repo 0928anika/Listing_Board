@@ -1,3 +1,169 @@
+// 첫 설치 시 Apps Script 편집기에서 이 함수를 실행합니다.
+function setupAttendanceBoard() {
+  return setupAttendanceBoard_();
+}
+
+const AB_ZONE='Asia/Seoul';
+const AB_EVENT_FIELDS=['Event ID','Member ID','Work Day','Kind','Received ms','Confirmed ms'];
+const AB_SCHEMAS={
+  MEMBERS:['Member ID','Slot','Name','Workspace Email','Listing Worker','Role','Active'],
+  SETTINGS:['Key','Value','Notes'],
+  SCHEDULE:['Work Day','Member ID','Start HH:mm','End HH:mm','Break minutes','Approved overtime minutes','Leave / status','Leave days','Notes'],
+  AUDIT_LOG:['Correction ID','Event ID','Member ID','Work Day','Kind','Previous ms','Corrected ms','Changed ms','Admin','Reason']
+};
+function withWrite_(fn) {
+  return gateLock_(fn);
+}
+function table_(book,name,headers) {
+  let s=book.getSheetByName(name);
+  if(!s) s=book.insertSheet(name);
+  if(!s.getLastRow()) {
+    if(s.getMaxColumns()<headers.length) s.insertColumnsAfter(s.getMaxColumns(),headers.length-s.getMaxColumns());
+    s.getRange(1,1,1,headers.length).setValues([headers]).setBackground('#173f46').setFontColor('white').setFontWeight('bold');
+    s.setFrozenRows(1);
+  } else if(!(name==='SCHEDULE' && legacySchedule_(s)) && s.getRange(1,1,1,headers.length).getDisplayValues()[0].join('|')!==headers.join('|')) throw Error(name+' 열 순서를 확인하세요.');
+  return s;
+}
+function seed_(sheet,rows) {
+  if(sheet.getLastRow()<2 && rows.length) sheet.getRange(2,1,rows.length,rows[0].length).setValues(rows);
+}
+function setupAttendanceBoard_() {
+  const email=String(Session.getActiveUser().getEmail()).trim().toLowerCase();
+  if(!email || email!==String(Session.getEffectiveUser().getEmail()).toLowerCase() || SpreadsheetApp.getActiveSpreadsheet()) throw Error('새 독립 Apps Script 편집기에서 실행하세요.');
+  return withWrite_(function() {
+    const p=PropertiesService.getScriptProperties();
+    let id=p.getProperty('AB_BOOK');
+    if(!id){id=SpreadsheetApp.create('Attendance Board').getId();p.setProperty('AB_BOOK',id);}
+    const book=SpreadsheetApp.openById(id);
+    if(!p.getProperty('AB_DOMAIN'))p.setProperty('AB_DOMAIN',email.split('@')[1]);
+    book.setSpreadsheetTimeZone(AB_ZONE);
+    book.setSpreadsheetLocale('ko_KR');
+    Object.entries(AB_SCHEMAS).forEach(([n,h])=>table_(book,n,h));
+    const members=book.getSheetByName('MEMBERS');
+    seed_(members,[['M001',1,'테스트 관리자',email,'테스트 관리자','ADMIN',true]]);
+    const settings=book.getSheetByName('SETTINGS');
+    settings.getRange('B:B').setNumberFormat('@');
+    seed_(settings,[
+      ['LISTING_URL','','작업 세션 중지에 사용하는 Listing 시트 또는 웹앱 URL'],
+      ['DAY_CUTOFF_HOUR','0','서울 기준 근무일 경계 0~12시'],
+      ['DEFAULT_DAYS','','예정 요일 ISO 1~7 쉼표 구분. 미설정 시 개별 일정만 사용'],
+      ['DEFAULT_START','','HH:mm'],['DEFAULT_END','','HH:mm'],['DEFAULT_BREAK','','휴게 분. 미입력 시 인정시간 미확정'],
+      ['EARLY_IN_MIN','','조기출근 기준 분'],['LATE_GRACE_MIN','','지각 유예 분'],['EARLY_OUT_MIN','','조기퇴근 유예 분'],['OVERTIME_MIN','','연장근무 표시 기준 분'],['MISSING_GRACE_MIN','','예정 시각 이후 누락 판정 유예 분']
+    ]);
+    book.getSheetByName('SCHEDULE').getRange('A:D').setNumberFormat('@');
+    if(!p.getProperty('AB_MODE'))p.setProperty('AB_MODE','STANDALONE');
+    if(p.getProperty('AB_MODE')==='SANDBOX')setupMockListing_(p);
+    const highestSlot=Math.max(...roster_(book).map(m=>m.slot));
+    const current=today_(Date.now(),settings_(book));
+    monthSheet_(book,current,true,highestSlot);
+    monthSheet_(book,new Date(Date.UTC(+current.slice(0,4),+current.slice(5,7),1)).toISOString().slice(0,10),true,highestSlot);
+    if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='repairAttendance_')) ScriptApp.newTrigger('repairAttendance_').timeBased().everyMinutes(10).create();
+    SpreadsheetApp.flush();
+    console.log('근태 시트 '+book.getUrl());
+  });
+}
+function setupMockListing_(p) {
+  let mockId=p.getProperty('AB_SANDBOX_LISTING');
+  if(!mockId){mockId=SpreadsheetApp.create('Listing · Attendance 연동 시험').getId();p.setProperty('AB_SANDBOX_LISTING',mockId);}
+  const mock=SpreadsheetApp.openById(mockId);
+  const conf=table_(mock,'CONFIG',['A','B','Worker']);
+  if(conf.getLastRow()<2) seed_(conf,[['','','테스트 관리자']]);
+  table_(mock,'WORK_SESSIONS',['Session ID','Worker','Request ID','Stage','Status','Started At','Ended At','Duration Minutes','Delta','Notes','Start VI','End VI','Delta VI']);
+  rebuildGate_(mock);
+  console.log('모의 Listing '+mock.getUrl());
+}
+function enableSessionSandbox_() {
+  const ctx=context_(true),p=gateProps_();
+  return withWrite_(function(){
+    if(ctx.mode!=='STANDALONE')throw Error('독립 시간 기록 환경에서 실행하세요.');
+    assertEmptyLedger_(ctx);
+    setupMockListing_(p);
+    p.setProperty('AB_MODE','SANDBOX');
+  });
+}
+function assertEmptyLedger_(ctx) {
+  if(ctx.book.getSheets().some(s=>/^EVENTS_/.test(s.getName())&&s.getLastRow()>1)||
+     Object.keys(gateProps_().getProperties()).some(k=>k.startsWith('AB_IN_PENDING_')||k.startsWith('AB_OUT_PENDING_')))
+    throw Error('모드 변경은 시험 기록이 없는 새 근태 프로젝트에서 진행하세요.');
+}
+function legacySchedule_(sheet) {
+  const header=sheet.getRange(1,1,1,10).getDisplayValues()[0];
+  return header[7]==='Planned location' && header.slice(0,7).concat(header.slice(8)).join('|')===AB_SCHEMAS.SCHEDULE.join('|');
+}
+function records_(book,name) {
+  const s=book.getSheetByName(name);
+  if(!s) throw Error(name+' 시트가 없습니다.');
+  if(s.getLastRow()<2)return [];
+  if(name==='SCHEDULE' && legacySchedule_(s)){
+    const count=s.getLastRow()-1,head=s.getRange(2,1,count,7).getDisplayValues(),tail=s.getRange(2,9,count,2).getDisplayValues();
+    return head.map((row,i)=>row.concat(tail[i]));
+  }
+  const range=s.getRange(2,1,s.getLastRow()-1,AB_SCHEMAS[name].length);
+  return name==='AUDIT_LOG'?range.getValues():range.getDisplayValues();
+}
+function enabled_(v){return String(v).trim().toUpperCase()==='TRUE';}
+function roster_(book,source) {
+  const rows=(source||records_(book,'MEMBERS')).filter(r=>r.some(Boolean));
+  const members=rows.map(r=>({id:String(r[0]||'').trim(),slot:Number(r[1]),name:String(r[2]||'').trim(),email:String(r[3]||'').trim().toLowerCase(),worker:String(r[4]||'').trim(),role:String(r[5]||'').trim(),active:enabled_(r[6])}));
+  for(const key of ['id','slot','email','worker']) {
+    const keys=members.map(m=>m[key]);
+    if(keys.some(k=>!k)||new Set(keys).size!==keys.length) throw Error('MEMBERS의 '+key+' 중복 또는 누락을 확인하세요.');
+  }
+  if(members.some(m=>!Number.isSafeInteger(m.slot)||m.slot<1||m.slot>1000||!m.name||!['ADMIN','WORKER'].includes(m.role))) throw Error('MEMBERS 형식을 확인하세요.');
+  return members;
+}
+function settings_(book) { return Object.fromEntries(records_(book,'SETTINGS').map(r=>[r[0],r[1]])); }
+function context_(admin) {
+  const email=String(Session.getActiveUser().getEmail()||'').trim().toLowerCase();
+  if(!email) throw Error('사내 Google 계정 식별이 필요합니다.');
+  const p=PropertiesService.getScriptProperties().getProperties(), id=p.AB_BOOK;
+  if(!id) throw Error('관리자가 초기화를 먼저 실행해야 합니다.');
+  if(!p.AB_DOMAIN||email.split('@')[1]!==p.AB_DOMAIN)throw Error('사내 계정으로 접속하세요.');
+  const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:['MEMBERS!A2:G','SETTINGS!A2:B'],valueRenderOption:'FORMATTED_VALUE'}).valueRanges;
+  const book=SpreadsheetApp.openById(id), roster=roster_(book,values[0].values||[]), member=roster.find(m=>m.email===email&&m.active);
+  if(!member || (admin&&member.role!=='ADMIN')) throw Error('이 화면의 접근 권한이 없습니다.');
+  return {book:book,roster:roster,member:member,settings:Object.fromEntries((values[1].values||[]).map(r=>[r[0],r[1]||''])),mode:p.AB_MODE,paused:p.AB_PAUSED==='1'};
+}
+function connectListingCopy_(){
+  const ctx=context_(true),p=PropertiesService.getScriptProperties();
+  return withWrite_(function(){
+    if(!['STANDALONE','SANDBOX'].includes(ctx.mode)||typeof ListingDev==='undefined'||!p.getProperty('LISTING_SHARED_KEY'))throw Error('ListingDev 개발 라이브러리와 연결 키를 설정하세요.');
+    assertEmptyLedger_(ctx);
+    if(p.getProperty('AB_USE_APPROVED')!=='YES')throw Error('직원 안내와 사내 승인 확인 후 AB_USE_APPROVED를 YES로 설정하세요.');
+    ctx.roster.filter(m=>m.active).forEach(m=>ListingDev.attendanceSessionState(p.getProperty('LISTING_SHARED_KEY'),m.worker));
+    p.setProperty('AB_MODE','LISTING');
+  });
+}
+function pauseAttendanceWrites_(){context_(true);return withWrite_(()=>gateProps_().setProperty('AB_PAUSED','1'));}
+function resumeAttendanceWrites_(){context_(true);return withWrite_(()=>gateProps_().deleteProperty('AB_PAUSED'));}
+function today_(now,settings) {
+  const h=Number(settings.DAY_CUTOFF_HOUR);
+  if(!Number.isInteger(h)||h<0||h>12) throw Error('근무일 경계 설정을 확인하세요.');
+  return Utilities.formatDate(new Date(now-h*3600000),AB_ZONE,'yyyy-MM-dd');
+}
+function dayEnd_(day,settings) { return Date.parse(day+'T00:00:00+09:00')+(24+Number(settings.DAY_CUTOFF_HOUR))*3600000; }
+function validDay_(day) {
+  return typeof day==='string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0,10)===day;
+}
+function monthSheet_(book,day,create,slot) {
+  const name='EVENTS_'+day.slice(0,7).replace('-','');
+  let s=book.getSheetByName(name);
+  if(!s && create) s=table_(book,name,['IN','OUT'].flatMap(k=>AB_EVENT_FIELDS.map(f=>k+' '+f)));
+  if(s && create && s.getMaxRows()<slot*31+1) s.insertRowsAfter(s.getMaxRows(),slot*31+1-s.getMaxRows());
+  return s;
+}
+function doGet(e) {
+  const view=e?.parameter?.view,page=view==='admin'?'Admin':view==='measure'?'Measure':'Worker';
+  // Worker is a static shell. Its first RPC checks identity and returns only this member's record.
+  if(page!=='Worker'){
+    const ctx=context_(true);
+    if(page==='Measure' && ctx.mode!=='SANDBOX') throw Error('측정기는 독립 개발 환경에서만 사용합니다.');
+  }
+  return HtmlService.createTemplate(AB_PAGES_[page]).evaluate().setTitle('Attendance Board').addMetaTag('viewport','width=device-width, initial-scale=1');
+}
+function part_(name){return AB_PAGES_[name];}
+
+
 function gate_(ctx,op,...args) {
   const p=PropertiesService.getScriptProperties();
   if(ctx.mode==='SANDBOX') {
@@ -434,167 +600,6 @@ function correctAttendance(p) {
     return true;
   });
 }
-
-
-const AB_ZONE='Asia/Seoul';
-const AB_EVENT_FIELDS=['Event ID','Member ID','Work Day','Kind','Received ms','Confirmed ms'];
-const AB_SCHEMAS={
-  MEMBERS:['Member ID','Slot','Name','Workspace Email','Listing Worker','Role','Active'],
-  SETTINGS:['Key','Value','Notes'],
-  SCHEDULE:['Work Day','Member ID','Start HH:mm','End HH:mm','Break minutes','Approved overtime minutes','Leave / status','Leave days','Notes'],
-  AUDIT_LOG:['Correction ID','Event ID','Member ID','Work Day','Kind','Previous ms','Corrected ms','Changed ms','Admin','Reason']
-};
-function withWrite_(fn) {
-  return gateLock_(fn);
-}
-function table_(book,name,headers) {
-  let s=book.getSheetByName(name);
-  if(!s) s=book.insertSheet(name);
-  if(!s.getLastRow()) {
-    if(s.getMaxColumns()<headers.length) s.insertColumnsAfter(s.getMaxColumns(),headers.length-s.getMaxColumns());
-    s.getRange(1,1,1,headers.length).setValues([headers]).setBackground('#173f46').setFontColor('white').setFontWeight('bold');
-    s.setFrozenRows(1);
-  } else if(!(name==='SCHEDULE' && legacySchedule_(s)) && s.getRange(1,1,1,headers.length).getDisplayValues()[0].join('|')!==headers.join('|')) throw Error(name+' 열 순서를 확인하세요.');
-  return s;
-}
-function seed_(sheet,rows) {
-  if(sheet.getLastRow()<2 && rows.length) sheet.getRange(2,1,rows.length,rows[0].length).setValues(rows);
-}
-function setupAttendanceBoard_() {
-  const email=String(Session.getActiveUser().getEmail()).trim().toLowerCase();
-  if(!email || email!==String(Session.getEffectiveUser().getEmail()).toLowerCase() || SpreadsheetApp.getActiveSpreadsheet()) throw Error('새 독립 Apps Script 편집기에서 실행하세요.');
-  return withWrite_(function() {
-    const p=PropertiesService.getScriptProperties();
-    let id=p.getProperty('AB_BOOK');
-    if(!id){id=SpreadsheetApp.create('Attendance Board').getId();p.setProperty('AB_BOOK',id);}
-    const book=SpreadsheetApp.openById(id);
-    if(!p.getProperty('AB_DOMAIN'))p.setProperty('AB_DOMAIN',email.split('@')[1]);
-    book.setSpreadsheetTimeZone(AB_ZONE);
-    book.setSpreadsheetLocale('ko_KR');
-    Object.entries(AB_SCHEMAS).forEach(([n,h])=>table_(book,n,h));
-    const members=book.getSheetByName('MEMBERS');
-    seed_(members,[['M001',1,'테스트 관리자',email,'테스트 관리자','ADMIN',true]]);
-    const settings=book.getSheetByName('SETTINGS');
-    settings.getRange('B:B').setNumberFormat('@');
-    seed_(settings,[
-      ['LISTING_URL','','작업 세션 중지에 사용하는 Listing 시트 또는 웹앱 URL'],
-      ['DAY_CUTOFF_HOUR','0','서울 기준 근무일 경계 0~12시'],
-      ['DEFAULT_DAYS','','예정 요일 ISO 1~7 쉼표 구분. 미설정 시 개별 일정만 사용'],
-      ['DEFAULT_START','','HH:mm'],['DEFAULT_END','','HH:mm'],['DEFAULT_BREAK','','휴게 분. 미입력 시 인정시간 미확정'],
-      ['EARLY_IN_MIN','','조기출근 기준 분'],['LATE_GRACE_MIN','','지각 유예 분'],['EARLY_OUT_MIN','','조기퇴근 유예 분'],['OVERTIME_MIN','','연장근무 표시 기준 분'],['MISSING_GRACE_MIN','','예정 시각 이후 누락 판정 유예 분']
-    ]);
-    book.getSheetByName('SCHEDULE').getRange('A:D').setNumberFormat('@');
-    if(!p.getProperty('AB_MODE'))p.setProperty('AB_MODE','STANDALONE');
-    if(p.getProperty('AB_MODE')==='SANDBOX')setupMockListing_(p);
-    const highestSlot=Math.max(...roster_(book).map(m=>m.slot));
-    const current=today_(Date.now(),settings_(book));
-    monthSheet_(book,current,true,highestSlot);
-    monthSheet_(book,new Date(Date.UTC(+current.slice(0,4),+current.slice(5,7),1)).toISOString().slice(0,10),true,highestSlot);
-    if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='repairAttendance_')) ScriptApp.newTrigger('repairAttendance_').timeBased().everyMinutes(10).create();
-    SpreadsheetApp.flush();
-    console.log('근태 시트 '+book.getUrl());
-  });
-}
-function setupMockListing_(p) {
-  let mockId=p.getProperty('AB_SANDBOX_LISTING');
-  if(!mockId){mockId=SpreadsheetApp.create('Listing · Attendance 연동 시험').getId();p.setProperty('AB_SANDBOX_LISTING',mockId);}
-  const mock=SpreadsheetApp.openById(mockId);
-  const conf=table_(mock,'CONFIG',['A','B','Worker']);
-  if(conf.getLastRow()<2) seed_(conf,[['','','테스트 관리자']]);
-  table_(mock,'WORK_SESSIONS',['Session ID','Worker','Request ID','Stage','Status','Started At','Ended At','Duration Minutes','Delta','Notes','Start VI','End VI','Delta VI']);
-  rebuildGate_(mock);
-  console.log('모의 Listing '+mock.getUrl());
-}
-function enableSessionSandbox_() {
-  const ctx=context_(true),p=gateProps_();
-  return withWrite_(function(){
-    if(ctx.mode!=='STANDALONE')throw Error('독립 시간 기록 환경에서 실행하세요.');
-    assertEmptyLedger_(ctx);
-    setupMockListing_(p);
-    p.setProperty('AB_MODE','SANDBOX');
-  });
-}
-function assertEmptyLedger_(ctx) {
-  if(ctx.book.getSheets().some(s=>/^EVENTS_/.test(s.getName())&&s.getLastRow()>1)||
-     Object.keys(gateProps_().getProperties()).some(k=>k.startsWith('AB_IN_PENDING_')||k.startsWith('AB_OUT_PENDING_')))
-    throw Error('모드 변경은 시험 기록이 없는 새 근태 프로젝트에서 진행하세요.');
-}
-function legacySchedule_(sheet) {
-  const header=sheet.getRange(1,1,1,10).getDisplayValues()[0];
-  return header[7]==='Planned location' && header.slice(0,7).concat(header.slice(8)).join('|')===AB_SCHEMAS.SCHEDULE.join('|');
-}
-function records_(book,name) {
-  const s=book.getSheetByName(name);
-  if(!s) throw Error(name+' 시트가 없습니다.');
-  if(s.getLastRow()<2)return [];
-  if(name==='SCHEDULE' && legacySchedule_(s)){
-    const count=s.getLastRow()-1,head=s.getRange(2,1,count,7).getDisplayValues(),tail=s.getRange(2,9,count,2).getDisplayValues();
-    return head.map((row,i)=>row.concat(tail[i]));
-  }
-  const range=s.getRange(2,1,s.getLastRow()-1,AB_SCHEMAS[name].length);
-  return name==='AUDIT_LOG'?range.getValues():range.getDisplayValues();
-}
-function enabled_(v){return String(v).trim().toUpperCase()==='TRUE';}
-function roster_(book,source) {
-  const rows=(source||records_(book,'MEMBERS')).filter(r=>r.some(Boolean));
-  const members=rows.map(r=>({id:String(r[0]||'').trim(),slot:Number(r[1]),name:String(r[2]||'').trim(),email:String(r[3]||'').trim().toLowerCase(),worker:String(r[4]||'').trim(),role:String(r[5]||'').trim(),active:enabled_(r[6])}));
-  for(const key of ['id','slot','email','worker']) {
-    const keys=members.map(m=>m[key]);
-    if(keys.some(k=>!k)||new Set(keys).size!==keys.length) throw Error('MEMBERS의 '+key+' 중복 또는 누락을 확인하세요.');
-  }
-  if(members.some(m=>!Number.isSafeInteger(m.slot)||m.slot<1||m.slot>1000||!m.name||!['ADMIN','WORKER'].includes(m.role))) throw Error('MEMBERS 형식을 확인하세요.');
-  return members;
-}
-function settings_(book) { return Object.fromEntries(records_(book,'SETTINGS').map(r=>[r[0],r[1]])); }
-function context_(admin) {
-  const email=String(Session.getActiveUser().getEmail()||'').trim().toLowerCase();
-  if(!email) throw Error('사내 Google 계정 식별이 필요합니다.');
-  const p=PropertiesService.getScriptProperties().getProperties(), id=p.AB_BOOK;
-  if(!id) throw Error('관리자가 초기화를 먼저 실행해야 합니다.');
-  if(!p.AB_DOMAIN||email.split('@')[1]!==p.AB_DOMAIN)throw Error('사내 계정으로 접속하세요.');
-  const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:['MEMBERS!A2:G','SETTINGS!A2:B'],valueRenderOption:'FORMATTED_VALUE'}).valueRanges;
-  const book=SpreadsheetApp.openById(id), roster=roster_(book,values[0].values||[]), member=roster.find(m=>m.email===email&&m.active);
-  if(!member || (admin&&member.role!=='ADMIN')) throw Error('이 화면의 접근 권한이 없습니다.');
-  return {book:book,roster:roster,member:member,settings:Object.fromEntries((values[1].values||[]).map(r=>[r[0],r[1]||''])),mode:p.AB_MODE,paused:p.AB_PAUSED==='1'};
-}
-function connectListingCopy_(){
-  const ctx=context_(true),p=PropertiesService.getScriptProperties();
-  return withWrite_(function(){
-    if(!['STANDALONE','SANDBOX'].includes(ctx.mode)||typeof ListingDev==='undefined'||!p.getProperty('LISTING_SHARED_KEY'))throw Error('ListingDev 개발 라이브러리와 연결 키를 설정하세요.');
-    assertEmptyLedger_(ctx);
-    if(p.getProperty('AB_USE_APPROVED')!=='YES')throw Error('직원 안내와 사내 승인 확인 후 AB_USE_APPROVED를 YES로 설정하세요.');
-    ctx.roster.filter(m=>m.active).forEach(m=>ListingDev.attendanceSessionState(p.getProperty('LISTING_SHARED_KEY'),m.worker));
-    p.setProperty('AB_MODE','LISTING');
-  });
-}
-function pauseAttendanceWrites_(){context_(true);return withWrite_(()=>gateProps_().setProperty('AB_PAUSED','1'));}
-function resumeAttendanceWrites_(){context_(true);return withWrite_(()=>gateProps_().deleteProperty('AB_PAUSED'));}
-function today_(now,settings) {
-  const h=Number(settings.DAY_CUTOFF_HOUR);
-  if(!Number.isInteger(h)||h<0||h>12) throw Error('근무일 경계 설정을 확인하세요.');
-  return Utilities.formatDate(new Date(now-h*3600000),AB_ZONE,'yyyy-MM-dd');
-}
-function dayEnd_(day,settings) { return Date.parse(day+'T00:00:00+09:00')+(24+Number(settings.DAY_CUTOFF_HOUR))*3600000; }
-function validDay_(day) {
-  return typeof day==='string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0,10)===day;
-}
-function monthSheet_(book,day,create,slot) {
-  const name='EVENTS_'+day.slice(0,7).replace('-','');
-  let s=book.getSheetByName(name);
-  if(!s && create) s=table_(book,name,['IN','OUT'].flatMap(k=>AB_EVENT_FIELDS.map(f=>k+' '+f)));
-  if(s && create && s.getMaxRows()<slot*31+1) s.insertRowsAfter(s.getMaxRows(),slot*31+1-s.getMaxRows());
-  return s;
-}
-function doGet(e) {
-  const view=e?.parameter?.view,page=view==='admin'?'Admin':view==='measure'?'Measure':'Worker';
-  // Worker is a static shell. Its first RPC checks identity and returns only this member's record.
-  if(page!=='Worker'){
-    const ctx=context_(true);
-    if(page==='Measure' && ctx.mode!=='SANDBOX') throw Error('측정기는 독립 개발 환경에서만 사용합니다.');
-  }
-  return HtmlService.createTemplate(AB_PAGES_[page]).evaluate().setTitle('Attendance Board').addMetaTag('viewport','width=device-width, initial-scale=1');
-}
-function part_(name){return AB_PAGES_[name];}
 
 const AB_PAGES_ = {
   "Admin": "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\"><?!= part_('Common') ?>\n<style>\nbody{background:#f4f5ef}main{max-width:1580px;margin:auto;padding:clamp(12px,3vw,38px)}header,.bar,nav,.numbers{display:flex;align-items:center;flex-wrap:wrap;gap:8px}header,.bar{justify-content:space-between}header{border-bottom:1px solid #b9c7bd;padding-bottom:12px}h1{font-family:Georgia,serif;font-size:clamp(27px,4vw,42px);margin:0;color:#203f39}h2{margin:0}.bar{margin:20px 0 12px}button,input,select{border:1px solid #b4c5ba;background:#fff;color:#29463c;border-radius:5px;padding:6px 9px}nav button[aria-pressed=true],.dates button[aria-pressed=true]{background:#294f42;color:#fff}.numbers{gap:0;margin:12px 0}.metric{border-left:2px solid #b5c7bd;margin:5px 0;padding:0 16px}.metric strong{display:block;font-size:22px}.tablebox{overflow:auto;max-height:64vh;position:relative;border:1px solid #c7d1c6;border-radius:6px;background:white}table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}th,td{white-space:nowrap;text-align:left;padding:6px 8px;border-bottom:1px solid #dde5df}thead th{position:sticky;top:0;z-index:2;background:#e1e8df}tbody th{position:sticky;left:0;z-index:1;background:#f7f9f4}thead th:first-child{left:0;z-index:3}td button{padding:2px 4px}.dates{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}.dates button{text-align:left;min-height:62px;white-space:normal}.dates small{display:block;color:inherit;font-size:11px} .detail{background:#fff;margin:12px 0;padding:12px}.detail label{display:inline-grid;font-size:12px;margin:5px}.two{display:grid;gap:2px}.matrix td button{display:grid;text-align:left;gap:2px;background:none;border:0}.matrix .stamp{font-size:10px}summary{font-weight:600}.guide{margin:8px 0;font-size:13px}button.link{border:0;background:none;text-decoration:underline}.cell{display:grid;justify-items:start;gap:2px}@media(max-width:650px){.dates button{padding:3px;font-size:12px}.metric{padding:0 8px}}\n</style></head><body><main><header><span class=\"brand\">Attendance Board</span><span>관리자 근태부</span></header><div class=\"bar\"><h1 id=\"heading\">Daily Register</h1><nav id=\"nav\"></nav></div><div class=\"bar\"><label>조회 날짜 <input type=\"date\" id=\"date\"></label><button id=\"reload\">새로고침</button></div><p id=\"status\" role=\"status\"></p><section id=\"body\"></section><section id=\"detail\" class=\"detail\" hidden></section></main>\n<script>\nconst $=id=>document.getElementById(id);\nlet report=null,view='Daily Register',sequence=0;\nconst esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'})[c]);\nconst names=()=>Object.fromEntries(report.members.map(m=>[m.id,m.name]));\nfunction dateSeoul(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date());}\nfunction stamp(r,kind){\n  const e=kind==='IN'?r.arrive:r.leave,label=kind==='IN'?r.inStamp:r.outStamp;\n  return '<span class=\"stamp '+(kind==='OUT'?'out':'')+'\">'+esc(label)+(e?' '+stampTime(e.t):'')+'</span>';\n}\nfunction nav(){\n  $('nav').innerHTML=['Daily Register','Calendar','Monthly Matrix'].map(v=>'<button data-view=\"'+v+'\" aria-pressed=\"'+(v===view)+'\">'+v+'</button>').join('');\n  $('heading').textContent=view;\n}\nfunction daily(day){\n  const rows=report.rows.filter(r=>r.day===day),n=names(),worked=rows.filter(r=>r.arrive);\n  const metrics=[['근무 예정',rows.filter(r=>r.scheduled).length],['출근 완료',worked.length],['현재 근무',worked.filter(r=>!r.leave&&day===report.today).length],['퇴근 완료',worked.filter(r=>r.leave).length],['미출근',rows.filter(r=>r.scheduled&&!r.arrive).length],['지각',rows.filter(r=>r.inStamp==='지각').length],['휴가·휴무',rows.filter(r=>r.absence).length],['기록 누락',rows.filter(r=>r.missing).length]];\n  return '<div class=\"numbers\">'+metrics.map(([k,v])=>'<div class=\"metric\"><small>'+esc(k)+'</small><strong>'+v+'</strong></div>').join('')+'</div>' + '<div class=\"tablebox\"><table><thead><tr>'+['팀원','예정 출퇴근','출근','퇴근','경과','인정','특이사항'].map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr><th><button class=\"link\" data-detail=\"'+esc(r.member)+'\" data-day=\"'+day+'\">'+esc(n[r.member])+'</button></th><td>'+stampTime(r.scheduleStart)+' / '+stampTime(r.scheduleEnd)+'</td><td>'+stamp(r,'IN')+'</td><td>'+stamp(r,'OUT')+'</td><td>'+(r.elapsed===null?'—':durationLabel(r.elapsed))+'</td><td>'+durationLabel(r.credit)+'</td><td>'+esc(r.notes)+'</td></tr>').join('')+'</tbody></table></div>';\n}\nfunction calendar(day){\n  const first=new Date(report.month+'-01T12:00:00Z').getUTCDay();\n  let h='<div class=\"dates\">'+['일','월','화','수','목','금','토'].map(x=>'<small>'+x+'</small>').join('')+'<i></i>'.repeat(first);\n  for(let d=1;d<=report.days;d++){\n    const date=report.month+'-'+String(d).padStart(2,'0'),rows=report.rows.filter(r=>r.day===date&&r.arrive);\n    h+='<button data-date=\"'+date+'\" aria-pressed=\"'+(date===day)+'\"><b>'+d+'</b> · '+rows.length+'명<small>퇴근 '+rows.filter(r=>r.leave).length+'명</small></button>';\n  }\n  return h+'</div><h3>'+esc(day)+' 근무자</h3><p>'+report.rows.filter(r=>r.day===day&&r.arrive).map(r=>esc(names()[r.member])).join(', ')+'</p><button data-view=\"Daily Register\">이 날짜의 Daily Register</button>'+daily(day);\n}\nfunction matrix(){\n  let h='<div class=\"tablebox\"><table class=\"matrix\"><thead><tr><th>팀원</th><th>인정 / 경과</th><th>근무일 · 지각 · 조퇴 · 누락</th><th>승인연장 · 휴가/휴무</th>';\n  for(let d=1;d<=report.days;d++){const date=report.month+'-'+String(d).padStart(2,'0');h+='<th><button data-daily=\"'+date+'\">'+d+'일</button></th>';}\n  h+='</tr></thead><tbody>';\n  for(const m of report.members){\n    const rows=report.rows.filter(r=>r.member===m.id),worked=rows.filter(r=>r.arrive),unknown=worked.filter(r=>r.credit===null).length;\n    h+='<tr><th>'+esc(m.name)+'</th><td>'+durationLabel(worked.reduce((s,r)=>s+(r.credit||0),0))+(unknown?' ('+unknown+'일 미확정)':'')+' / '+durationLabel(worked.reduce((s,r)=>s+(r.elapsed||0),0))+'</td><td>'+[worked.length,rows.filter(r=>r.inStamp==='지각').length,rows.filter(r=>r.outStamp==='조기퇴근').length,rows.reduce((s,r)=>s+r.missing,0)].join(' / ')+'</td><td>'+durationLabel(rows.reduce((s,r)=>s+(r.extra||0),0))+' / '+rows.reduce((s,r)=>s+(r.leaveDays??(r.absence==='휴무'||r.absence==='휴가'?1:0)),0)+'일</td>';\n    for(const r of rows)h+='<td><button data-detail=\"'+esc(m.id)+'\" data-day=\"'+r.day+'\">'+stamp(r,'IN')+stamp(r,'OUT')+esc(r.absence)+'</button></td>';\n    h+='</tr>';\n  }\n  return h+'</tbody></table></div>';\n}\nfunction render(){nav();$('detail').hidden=true;if(!report)return;const day=$('date').value;$('body').innerHTML=view==='Calendar'?calendar(day):view==='Monthly Matrix'?matrix():daily(day);}\nasync function load(){\n  if(!$('date').value)return;\n  const seq=++sequence;$('status').textContent='근태부를 불러오고 있습니다.';$('body').replaceChildren();$('detail').hidden=true;\n  try{const result=await rpc('monthlyReport',$('date').value.slice(0,7));if(seq!==sequence)return;report=result;$('status').textContent='';render();}\n  catch(e){if(seq===sequence){report=null;$('status').textContent=e.message||'조회 실패';}}\n}\nfunction detail(id,day){\n  const r=report.rows.find(r=>r.member===id&&r.day===day),d=$('detail');d.hidden=false;\n  d.innerHTML='<h3>'+esc(names()[id])+' · '+day+'</h3><p>'+esc(r.notes)+'</p>'+['IN','OUT'].map(k=>{\n    const e=k==='IN'?r.arrive:r.leave;if(!e)return '<p>'+k+' 기록 없음</p>';\n    return '<p>'+stamp(r,k)+' 최초 '+stampTime(e.original)+' · '+esc(e.reason)+'</p><form data-edit=\"'+k+'\"><label>정정 시각(서울)<input type=\"datetime-local\" name=\"at\" required></label><label>정정 사유<input name=\"reason\" maxlength=\"240\" required></label><button>정정 기록</button></form>';\n  }).join('');\n  d.querySelectorAll('form').forEach(f=>f.onsubmit=async ev=>{ev.preventDefault();const k=f.dataset.edit,e=k==='IN'?r.arrive:r.leave;f.querySelector('button').disabled=true;\n    try{await rpc('correctAttendance',{day:day,member:id,kind:k,event:e.id,before:e.t,at:Date.parse(f.elements.at.value+':00+09:00'),reason:f.elements.reason.value});await load();}catch(err){$('status').textContent=err.message;f.querySelector('button').disabled=false;}});\n  d.scrollIntoView({block:'nearest'});\n}\ndocument.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.view){view=b.dataset.view;render();}if(b.dataset.date||b.dataset.daily){$('date').value=b.dataset.date||b.dataset.daily;if(b.dataset.daily)view='Daily Register';render();}if(b.dataset.detail)detail(b.dataset.detail,b.dataset.day);});\n$('date').value=dateSeoul();$('date').onchange=()=>{if(report&&report.month===$('date').value.slice(0,7))render();else load();};$('reload').onclick=load;nav();load();\n</script></body></html>\n",

@@ -1,3 +1,8 @@
+// 첫 설치 시 Apps Script 편집기에서 이 함수를 실행합니다.
+function setupAttendanceBoard() {
+  return setupAttendanceBoard_();
+}
+
 const AB_ZONE='Asia/Seoul';
 const AB_EVENT_FIELDS=['Event ID','Member ID','Work Day','Kind','Received ms','Confirmed ms'];
 const AB_SCHEMAS={

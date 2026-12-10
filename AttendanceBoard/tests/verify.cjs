@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),crypto=require('node:crypto');
 const root=path.resolve(__dirname,'..'),app=path.join(root,'AppsScript');
-function context({standalone=false}={}){
+function context({standalone=false,quickInstall=false}={}){
   const books=new Map(),props=new Map();
   let identity='admin@corp.test',failure='',locked=false;
   function book(id){
@@ -41,8 +41,9 @@ function context({standalone=false}={}){
         if(failure==='after'){failure='';throw Error('lost acknowledgement');}
       }}}};
   vm.createContext(sandbox);
-  for(const file of fs.readdirSync(app).filter(x=>x.endsWith('.gs')))vm.runInContext(fs.readFileSync(path.join(app,file),'utf8'),sandbox,{filename:file});
-  sandbox.setupAttendanceBoard_();if(!standalone)sandbox.enableSessionSandbox_();sandbox.setupAttendanceBoard_();
+  const sourceDir=quickInstall?path.join(root,'QuickInstall'):app;
+  for(const file of fs.readdirSync(sourceDir).filter(x=>x.endsWith('.gs')))vm.runInContext(fs.readFileSync(path.join(sourceDir,file),'utf8'),sandbox,{filename:file});
+  sandbox.setupAttendanceBoard();if(!standalone)sandbox.enableSessionSandbox_();sandbox.setupAttendanceBoard();
   return {api:sandbox,book:books.get(props.get('AB_BOOK')),listing:books.get(props.get('AB_SANDBOX_LISTING')),props,as:v=>identity=v,fail:v=>failure=v};
 }
 module.exports={context};
@@ -54,6 +55,14 @@ const memberSheet=h.book.getSheetByName('MEMBERS'),conf=h.listing.getSheetByName
 for(let i=2;i<=40;i++){memberSheet.data.push(['M'+i,i,'팀원'+i,'member'+i+'@corp.test','Worker'+i,'WORKER',true]);conf.data.push(['','','Worker'+i]);}
 a.rebuildGate_(h.listing);
 const one=kindId('IN'),two=kindId('OUT');
+test('downloaded Code.gs initializes from the documented entry point and reuses the same sheet',()=>{
+  const f=context({standalone:true,quickInstall:true}),v=f.api;
+  const id=f.book.getId(),members=f.book.getSheetByName('MEMBERS');
+  v.setupAttendanceBoard();
+  assert.equal(f.props.get('AB_BOOK'),id);assert.equal(members.getLastRow(),2);
+  v.Session.getActiveUser=()=>({getEmail:()=>'worker@corp.test'});
+  assert.throws(()=>v.setupAttendanceBoard(),/편집기/);
+});
 test('new setup is independent and records just the six time-event fields',()=>{
   const f=context({standalone:true}),v=f.api;
   assert.equal(f.props.get('AB_MODE'),'STANDALONE');assert(!f.listing);

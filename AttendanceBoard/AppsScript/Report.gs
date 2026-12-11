@@ -28,7 +28,17 @@ function monthlyReport(month) {
         if(!e)return null;
         const f=fixes.get(e.id);return {id:e.id,t:f?f.time:e.received,original:e.received,reason:f?f.reason:''};
       };
-      return reportDay_(m,day,read('IN',0),read('OUT',6),schedules.get(day+'/'+m.id),ctx.settings,now);
+      const arrive=read('IN',0),rawLeave=read('OUT',6),manual=Number(raw[14])||0;
+      const key=arrive?missingOutId_(arrive.id):'';
+      const leave=rawLeave||(arrive&&manual?{id:key,t:manual,original:null,reason:fixes.get(key)?.reason||'',manual:true}:null);
+      const r=reportDay_(m,day,arrive,leave,schedules.get(day+'/'+m.id),ctx.settings,now);
+      r.closedAt=Number(raw[13])||null;r.closeDue=Number(raw[12])||null;
+      r.autoClosed=!!(arrive&&!leave&&(r.closedAt||now>=closeDue_(m,day,schedules.get(day+'/'+m.id),ctx.settings)));
+      if(r.autoClosed){
+        r.outStamp='퇴근 미기록';r.elapsed=null;r.credit=null;r.extra=null;r.missing=1;
+        r.notes=[r.notes,r.closedAt?'자동 마감 · 근무시간 미확정':'자동 마감 처리 대기 · 근무시간 미확정'].filter(Boolean).join(' · ');
+      }
+      return r;
     }))};
 }
 function reportDay_(m,day,arrive,leave,s,settings,now) {
@@ -73,15 +83,31 @@ function correctAttendance(p) {
   const ctx=context_(true);
   if(!p||!validDay_(p.day)||!['IN','OUT'].includes(p.kind)||typeof p.reason!=='string'||!p.reason.trim()||p.reason.length>240||!Number.isSafeInteger(p.at))throw Error('정정 시각과 사유를 확인하세요.');
   const m=ctx.roster.find(m=>m.id===p.member);
-  if(!m||today_(p.at,ctx.settings)!==p.day||p.at>Date.now())throw Error('근무일 범위 안의 과거 시각을 입력하세요.');
+  if(!m||p.at>Date.now())throw Error('근무일 범위 안의 과거 시각을 입력하세요.');
   return withWrite_(function(){
     const state=eventsAt_(Object.assign({},ctx,{member:m}),p.day,false),e=state[p.kind];
-    if(!e||p.event!==e.id)throw Error('정정할 원본 이벤트를 확인하세요.');
+    const missing=p.kind==='OUT'&&state.closed&&state.IN&&(!e||e.manual);
+    if(missing?p.event!==missingOutId_(state.IN.id):!e||p.event!==e.id)throw Error('정정할 원본 이벤트를 확인하세요.');
+    if(today_(p.at,ctx.settings)!==p.day){
+      const limit=p.kind==='OUT'&&(state.due||memberCloseDue_(Object.assign({},ctx,{member:m}),p.day));
+      if(today_(p.at,ctx.settings)!==shiftDay_(p.day,1)||(!missing&&(!Number.isFinite(limit)||p.at>limit)))throw Error('정정 시각의 근무일을 확인하세요.');
+      if(missing){
+        const next=eventsAt_(Object.assign({},ctx,{member:m}),shiftDay_(p.day,1),false);
+        if(next.IN&&p.at>next.IN.received)throw Error('다음 근무일 출근 시각과 겹칩니다.');
+      }
+    }
     const prior=records_(ctx.book,'AUDIT_LOG'),effective=v=>{if(!v)return null;const r=prior.filter(x=>x[1]===v.id).pop();return r?Number(r[6]):v.received;};
-    const before=effective(e),counter=effective(state[p.kind==='IN'?'OUT':'IN']);
+    const before=missing?(state.manual||null):effective(e),counter=effective(state[p.kind==='IN'?'OUT':'IN']);
     if(before!==p.before)throw Error('다른 정정이 적용되었습니다. 다시 조회하세요.');
     if(counter!==null&&(p.kind==='IN'?p.at>counter:p.at<counter))throw Error('출퇴근 순서가 올바르지 않습니다.');
-    Sheets.Spreadsheets.Values.append({values:[[Utilities.getUuid(),e.id,m.id,p.day,p.kind,before,p.at,Date.now(),ctx.member.email,p.reason.trim()]]},ctx.book.getId(),'AUDIT_LOG!A:J',{valueInputOption:'RAW'});
+    const log=[Utilities.getUuid(),p.event,m.id,p.day,p.kind,before??'',p.at,Date.now(),ctx.member.email,p.reason.trim()];
+    if(missing){
+      const audit=ctx.book.getSheetByName('AUDIT_LOG');
+      Sheets.Spreadsheets.batchUpdate({requests:[
+        rowUpdate_(state.s,state.pos,state.stride*2+3,[p.at]),
+        {appendCells:{sheetId:audit.getSheetId(),rows:[{values:log.map(v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:v}}))}],fields:'userEnteredValue'}}
+      ]},ctx.book.getId());
+    }else Sheets.Spreadsheets.Values.append({values:[log]},ctx.book.getId(),'AUDIT_LOG!A:J',{valueInputOption:'RAW'});
     return true;
   });
 }

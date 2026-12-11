@@ -21,7 +21,9 @@ function eventsAt_(ctx,day,create) {
   const m=ctx.member,s=monthSheet_(ctx.book,day,create,m.slot),pos=rowNum_(m,day);
   const stride=s?eventStride_(s):AB_EVENT_FIELDS.length;
   const row=s&&pos<=s.getMaxRows()?timeRows_(s,pos,1,stride)[0]:Array(12).fill('');
-  return {s:s,pos:pos,stride:stride,IN:parseEvent_(row.slice(0,6),m,day,'IN'),OUT:parseEvent_(row.slice(6),m,day,'OUT')};
+  const state={s:s,pos:pos,stride:stride,IN:parseEvent_(row.slice(0,6),m,day,'IN'),OUT:parseEvent_(row.slice(6,12),m,day,'OUT'),due:Number(row[12])||0,closed:Number(row[13])||0,manual:Number(row[14])||0};
+  if(state.IN&&state.manual&&!state.OUT)state.OUT={id:missingOutId_(state.IN.id),member:m.id,day:day,kind:'OUT',received:state.manual,confirmed:null,manual:true};
+  return state;
 }
 function eventStride_(sheet) {
   const headers=sheet.getRange(1,1,1,12).getDisplayValues()[0];
@@ -33,9 +35,11 @@ function eventStride_(sheet) {
   throw Error('근태 원본 열 순서를 확인하세요.');
 }
 function timeRows_(sheet,start,count,stride) {
-  if(stride===6)return sheet.getRange(start,1,count,12).getValues();
+  if(stride===6)return sheet.getRange(start,1,count,Math.min(15,sheet.getMaxColumns())).getValues();
   const ins=sheet.getRange(start,1,count,6).getValues(),outs=sheet.getRange(start,13,count,6).getValues();
-  return ins.map((row,i)=>row.concat(outs[i]));
+  const width=Math.min(3,sheet.getMaxColumns()-24);
+  const meta=width>0?sheet.getRange(start,25,count,width).getValues():[];
+  return ins.map((row,i)=>row.concat(outs[i],meta[i]||[]));
 }
 function writeEvent_(state,event) {
   const values=[event.id,event.member,event.day,event.kind,event.received,event.confirmed];
@@ -50,10 +54,11 @@ function listingView_(ctx) {
   catch(e){return 'UNKNOWN';}
 }
 function workerState(){
-  const ctx=context_(false),now=Date.now(),day=today_(now,ctx.settings),s=eventsAt_(ctx,day,false);
+  const ctx=context_(false),now=Date.now(),view=workerDay_(ctx,now),day=view.day,s=view.state;
   const target=ctx.settings.LISTING_URL||'';
   const listingUrl=/^https:\/\/(docs\.google\.com\/spreadsheets\/d\/|script\.google\.com\/macros\/s\/)/.test(target)?target:'';
-  return {name:ctx.member.name,day:day,now:now,paused:ctx.paused,until:dayEnd_(day,ctx.settings),IN:s.IN,OUT:s.OUT,listing:ctx.mode==='STANDALONE'?'UNLINKED':s.IN&&!s.OUT?listingView_(ctx):'IDLE',listingUrl:listingUrl};
+  const closeBase=baseClose_(day,ctx.settings);
+  return {name:ctx.member.name,day:day,now:now,paused:ctx.paused,slackEnabled:ctx.slackEnabled,until:view.until,closeBase:Number.isFinite(closeBase)?closeBase:null,closed:view.closed,IN:s.IN,OUT:s.OUT,listing:ctx.mode==='STANDALONE'?'UNLINKED':s.IN&&!s.OUT&&!view.closed?listingView_(ctx):'IDLE',listingUrl:listingUrl};
 }
 function punchId_(id,day,kind) {
   return typeof id==='string' && id.startsWith(day+'/'+kind+'/') && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id.slice((day+'/'+kind+'/').length));
@@ -64,10 +69,20 @@ function savePunch_(ctx,p,received) {
   return withWrite_(function(){
     if(gateProps_().getProperty('AB_PAUSED')==='1')return {ok:false,reason:'PAUSED'};
     const currentDay=today_(received,ctx.settings);
-    if(p.day!==currentDay) return {ok:false,reason:'DAY_CHANGED'};
+    if(p.day!==currentDay && !(p.kind==='OUT'&&p.day===shiftDay_(currentDay,-1)))return {ok:false,reason:'DAY_CHANGED'};
     const state=eventsAt_(ctx,p.day,true),existing=state[p.kind];
     if(existing) return {ok:true,event:existing,own:existing.id===p.id};
     if(p.kind==='OUT' && !state.IN) return {ok:false,reason:'NO_IN'};
+    let until=dayEnd_(p.day,ctx.settings);
+    if(p.kind==='OUT'){
+      if(state.closed&&received>=state.due)return {ok:false,reason:'DAY_CLOSED'};
+      if(received>=baseClose_(p.day,ctx.settings)||p.day!==currentDay){
+        if(p.day!==currentDay&&eventsAt_(ctx,currentDay,false).IN)return {ok:false,reason:'DAY_CHANGED'};
+        const due=memberCloseDue_(ctx,p.day);
+        if(received>=due||p.day!==currentDay&&!Number.isFinite(due))return {ok:false,reason:'DAY_CLOSED'};
+        if(Number.isFinite(due))until=Math.max(until,due);
+      }
+    }
     if(state.OUT || (state.IN && received<state.IN.received)) return {ok:false,reason:'CONFLICT'};
     let event={id:p.id,member:ctx.member.id,book:ctx.book.getId(),day:p.day,kind:p.kind,received:received,confirmed:Date.now()};
     const local=p.kind==='IN'||ctx.mode==='STANDALONE';
@@ -77,7 +92,7 @@ function savePunch_(ctx,p,received) {
       if(previous) event=JSON.parse(previous);
       else props.setProperty(pendingKey,JSON.stringify(event));
     }else{
-      const res=gate_(ctx,'reserve',ctx.member.worker,event,dayEnd_(p.day,ctx.settings));
+      const res=gate_(ctx,'reserve',ctx.member.worker,event,until);
       if(res.active)return {ok:false,reason:'ACTIVE'};
       event=res.event;
     }
@@ -92,6 +107,9 @@ function punchStatus(day,kind,id) {
   return {ok:!!event,event:event,own:!!event&&event.id===id};
 }
 function repairAttendance_(){
+  try{repairPendingPunches_();}finally{recoverMissingOuts_();}
+}
+function repairPendingPunches_(){
   const p=PropertiesService.getScriptProperties(),book=SpreadsheetApp.openById(p.getProperty('AB_BOOK'));
   const ctx={book:book,mode:p.getProperty('AB_MODE'),roster:roster_(book)};
   const trial=ctx.mode==='SANDBOX'?JSON.parse(p.getProperty('AB_BENCH')||'null'):null;
@@ -111,6 +129,7 @@ function repairAttendance_(){
       if(!member||!['IN','OUT'].includes(e.kind))throw Error('시간 기록 복구 대상을 확인하세요.');
       const s=eventsAt_(dest,e.day,true);
       if((s[e.kind]&&s[e.kind].id!==e.id)||(e.kind==='OUT'&&!s.IN))throw Error('근태 복구 원본 대조가 필요합니다.');
+      if(e.kind==='IN'&&e.book===book.getId())p.setProperty('AB_CLOSE_RECHECK/'+e.day,'1');
       if(!s[e.kind])writeEvent_(s,e);
       p.deleteProperty(key);
     });

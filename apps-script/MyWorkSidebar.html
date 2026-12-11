@@ -205,9 +205,7 @@ function pgDiscover(epoch){pgRpc('discoverMyWorkSidebarRequests',pgPayload(),epo
  pgBatches(epoch,DATA.requests.filter(function(r){return r.progressPending;}).map(function(r){return r.requestId;}),false);
 });}
 function pgLoad(silent,worker){if(BUSY||FETCHING)return;FETCHING=true;clearTimeout(POLL_TIMER);var epoch=++VIEW_EPOCH;if(worker!==undefined){WORKER_SWITCH_PENDING=true;document.getElementById('worker').disabled=true;render();}if(!silent&&!DATA.requests.length)loading(true);
- var rpc=google.script.run.withSuccessHandler(function(d){if(epoch!==VIEW_EPOCH)return;WORKER_SWITCH_PENDING=false;setManualRefresh(false);document.getElementById('worker').disabled=false;acceptSidebarData(d,!!silent);loading(false);
-  if(!clockInEntryChecked){clockInEntryChecked=true;setTimeout(checkClockInOnEntry,0);}
-  if(restoreSidebarSession()){FETCHING=false;return;}
+ var rpc=google.script.run.withSuccessHandler(function(d){if(epoch!==VIEW_EPOCH)return;WORKER_SWITCH_PENDING=false;setManualRefresh(false);document.getElementById('worker').disabled=false;acceptSidebarData(d,!!silent);loading(false);if(restoreSidebarSession()){FETCHING=false;return;}
   if(!d.progressive||!DATA.worker){FETCHING=false;scheduleRevision();return;}
   if(!(DATA.candidateRequests||[]).length){DATA.membershipPending=false;FETCHING=false;render();scheduleRevision();return;}
   // 실제 Task 담당 목록을 먼저 확정한 뒤 한 번만 상세 조회해 임시 목록 교체와 중복 조회를 방지함.
@@ -218,26 +216,5 @@ function pgResume(){if(!DATA.progressive||!PG_RESUME||BUSY){scheduleRevision();r
  if(DATA.membershipPending)pgDiscover(epoch);else pgBatches(epoch,DATA.requests.filter(function(r){return r.progressPending;}).map(function(r){return r.requestId;}),false);
 }
 
-var clockInEntryChecked=false;
 load(false);document.addEventListener('visibilitychange',function(){clearTimeout(POLL_TIMER);if(!document.hidden)checkRevision()});
-// Independent of worker selection and of all work/session polling.
-function checkClockInOnEntry(){
-  google.script.run.withFailureHandler(function(){}).withSuccessHandler(function(request){
-    if(!request||document.hidden)return;
-    var probe=new Image();
-    probe.referrerPolicy='no-referrer';
-    probe.src=request.url+'?view=listingProbe&ticket='+encodeURIComponent(request.ticket);
-    var delays=[500,1000,1800,2800,4000,9000,9000,9000,9000,9000,9000,9000,9000];
-    function check(){
-      if(document.hidden||!delays.length)return;
-      setTimeout(function(){
-        if(document.hidden)return;
-        google.script.run.withFailureHandler(function(){}).withSuccessHandler(function(state){
-          if(state==='waiting')check();
-        }).presentWorkEntryReminder(request.ticket);
-      },delays.shift());
-    }
-    check();
-  }).startWorkEntryReminder();
-}
 </script></body></html>

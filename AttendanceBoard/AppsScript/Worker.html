@@ -6,15 +6,16 @@ main{width:min(100% - 28px,440px);margin:clamp(14px,7vh,64px) auto}.top{display:
 const el=id=>document.getElementById(id);
 let model=null,busy=false,generation=0,offset=0,lastLoad=0,refreshDelay=10000,unresolved=null,pageActive=true;
 const clockNow=()=>Date.now()+offset;
-function formatClock(){const now=clockNow();el('clock').textContent=new Date(now).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hourCycle:'h23'});el('elapsed').textContent=model?.IN?durationLabel(Math.max(0,((model.OUT?.received||now)-model.IN.received)/60000)):'—';}
+function formatClock(){const now=clockNow();el('clock').textContent=new Date(now).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hourCycle:'h23'});el('elapsed').textContent=model?.closed?'미확정':model?.IN?durationLabel(Math.max(0,((model.OUT?.received||now)-model.IN.received)/60000)):'—';}
 function draw(){
   if(!model)return;
   el('name').textContent=model.name;el('day').textContent=model.day+' · 서울';el('in').textContent=stampTime(model.IN?.received);el('out').textContent=stampTime(model.OUT?.received);
-  const status=model.OUT?'퇴근 완료':model.IN?'근무 중':'출근 전';
+  const status=model.OUT?'퇴근 완료':model.closed?'퇴근 미기록':model.IN?'근무 중':'출근 전';
   el('state').textContent=status;
   const blocked=!!model.IN&&!model.OUT&&['ACTIVE','UNKNOWN'].includes(model.listing);
-  el('punch').disabled=busy||!!model.OUT||blocked||model.paused;
-  el('punch').textContent=busy?'기록 확인 중…':model.OUT?'기록 완료':model.IN?'퇴근하기':'출근하기';
+  el('punch').disabled=busy||!!model.OUT||model.closed||blocked||model.paused;
+  el('punch').textContent=busy?'기록 확인 중…':model.closed?'자동 마감':model.OUT?'기록 완료':model.IN?'퇴근하기':'출근하기';
+  if(model.closed)el('msg').textContent='퇴근 기록 없이 마감되었습니다. 실제 퇴근 시각은 관리자에게 정정을 요청해 주세요.';
   if(blocked)el('msg').textContent=model.listing==='ACTIVE'?'진행 중인 작업 세션이 있습니다. Listing Board에서 작업을 중지한 후 퇴근해 주세요.':'Listing 작업 상태를 확인 중입니다. 잠시 후 다시 확인합니다.';
   if(blocked&&model.listingUrl){const link=document.createElement('a');link.href=model.listingUrl;link.target='_blank';link.rel='noopener';link.textContent='Listing Board 열기';el('msg').append(' ',link);}
   if(model.paused)el('msg').textContent='관리자가 근태 접수를 일시 중지했습니다.';
@@ -22,6 +23,7 @@ function draw(){
 }
 function remember(p){try{if(p)sessionStorage.setItem('ab-pending',JSON.stringify(p));else sessionStorage.removeItem('ab-pending');}catch(e){}}
 function recalled(){try{return JSON.parse(sessionStorage.getItem('ab-pending'));}catch(e){return null;}}
+function syncReminder(kind){if(model?.slackEnabled)rpc('refreshMySlackStatus',kind).catch(()=>{});}
 async function refresh(){
   if(busy)return;
   const gen=++generation;lastLoad=Date.now();
@@ -30,7 +32,10 @@ async function refresh(){
     if(busy||gen!==generation)return;
     model=m;offset=m.now-Date.now();el('msg').textContent='';
     if(unresolved){
-      if(m[unresolved.kind]||m.day!==unresolved.day){unresolved=null;remember(null);}
+      if(m[unresolved.kind]||m.day!==unresolved.day){
+        if(m.day===unresolved.day&&m[unresolved.kind])syncReminder(unresolved.kind);
+        unresolved=null;remember(null);
+      }
       else el('msg').textContent='이전 요청이 아직 확인되지 않았습니다. 다시 누르면 서버가 중복 기록을 확인합니다.';
     }
     draw();
@@ -64,16 +69,24 @@ async function punch(){
       remember(null);unresolved=null;
     }else{
       model[kind]=result.event;if(model.listing!=='UNLINKED')model.listing=kind==='IN'?'UNKNOWN':'IDLE';
+      if(kind==='IN'&&model.closeBase)model.until=Math.min(model.until,model.closeBase);
       el('msg').textContent=result.own?'기록했습니다.':'이미 저장된 기록을 확인했습니다.';
       remember(null);unresolved=null;
     }
   }catch(e){if(pageActive){el('msg').textContent='기록 결과를 아직 확인하지 못했습니다. 연결이 복구되면 다시 확인합니다.';}}
-  finally{busy=false;if(pageActive){draw();if((kind==='IN'&&model.listing!=='UNLINKED')||unresolved||result?.reason==='DAY_CHANGED')refresh();}}
+  finally{
+    busy=false;
+    if(pageActive){
+      draw();
+      if(result?.ok)syncReminder(kind);
+      if((kind==='IN'&&model.listing!=='UNLINKED')||unresolved||['DAY_CHANGED','DAY_CLOSED'].includes(result?.reason))refresh();
+    }
+  }
 }
 el('punch').addEventListener('click',punch);unresolved=recalled();refresh();
 window.addEventListener('pagehide',()=>{pageActive=false;++generation;});
 window.addEventListener('pageshow',e=>{pageActive=true;if(e.persisted)refresh();});
 window.addEventListener('focus',()=>{if(Date.now()-lastLoad>750)refresh();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
-setInterval(()=>{formatClock();if(!busy&&!document.hidden&&(!model||unresolved||clockNow()>=model.until||model.IN&&!model.OUT&&model.listing!=='UNLINKED')&&Date.now()-lastLoad>refreshDelay)refresh();},1000);
+setInterval(()=>{formatClock();if(!busy&&!document.hidden&&(!model||unresolved||clockNow()>=model.until||model.IN&&!model.OUT&&!model.closed&&model.listing!=='UNLINKED')&&Date.now()-lastLoad>refreshDelay)refresh();},1000);
 </script></body></html>

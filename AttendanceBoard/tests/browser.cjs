@@ -10,7 +10,7 @@ function runner({kind='IN',lost=false,active=false,saveMs=10}={}){
   let committed=null;
   const now=Date.now(),day=new Date(now+32400000).toISOString().slice(0,10);
   const seed=kind==='OUT'?{id:'seed',received:now-3600000}:null;
-  const model=()=>({name:'테스트',now:Date.now(),day,until:now+200000,IN:kind==='IN'?committed:seed,
+  const model=()=>({name:'테스트',now:Date.now(),day,slackEnabled:true,until:now+200000,IN:kind==='IN'?committed:seed,
     OUT:kind==='OUT'?committed:null,listing:active?'IDLE':'UNLINKED'});
   const dom=new JSDOM(template('Worker'),{url:'https://app.invalid/',runScripts:'dangerously',beforeParse(w){
     const external=()=>{outbound.push(true);throw Error('Unexpected external request');};
@@ -19,6 +19,10 @@ function runner({kind='IN',lost=false,active=false,saveMs=10}={}){
     w.google={script:{run:{withSuccessHandler:ok=>({withFailureHandler:fail=>new Proxy({},{get:(_,name)=>(...args)=>{
       calls.push(name);
       if(name==='workerState')return queueMicrotask(()=>ok(model()));
+      if(name==='refreshMySlackStatus'){
+        assert.equal(w.document.getElementById('state').textContent,kind==='OUT'?'퇴근 완료':'근무 중');
+        return; // An indefinitely stalled projection must not delay success or prevent a new click.
+      }
       if(name==='punchStatus')return queueMicrotask(()=>ok({ok:!!committed,own:true,event:committed}));
       if(name!=='savePunch')return fail(Error('Unexpected RPC '+name));
       assert.deepEqual(Object.keys(args[0]).sort(),['day','id','kind']);
@@ -50,6 +54,7 @@ async function scenario(options={}){
     }
     assert.equal(r.calls.filter(n=>n==='savePunch').length,1);
     assert.equal(r.calls.includes('punchStatus'),!!options.lost);
+    assert.equal(r.calls.includes('refreshMySlackStatus'),!options.close&&!options.active);
     assert.equal(r.outbound.length,0);
   }finally{r.dom.window.close();}
 }

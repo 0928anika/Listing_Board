@@ -6,17 +6,20 @@ function context({standalone=false,quickInstall=false,beforeSetup}={}){
   let identity='admin@corp.test',failure='',locked=false;
   function book(id){
     const sheets=new Map();
-    const b={getId:()=>id,getUrl:()=>id,getSheets:()=>[...sheets.values()],setSpreadsheetTimeZone(){},setSpreadsheetLocale(){},getSheetByName:n=>sheets.get(n),insertSheet(name){
+    const b={getId:()=>id,getUrl:()=>id,getSheets:()=>[...sheets.values()],setSpreadsheetTimeZone(){},setSpreadsheetLocale(){},setRecalculationInterval(){},getSheetByName:n=>sheets.get(n),insertSheet(name){
       const data=[],num=sheets.size;
-      const s={data,getName:()=>name,getParent:()=>b,getSheetId:()=>num,getLastRow:()=>data.length,getLastColumn:()=>Math.max(0,...data.filter(Boolean).map(row=>row.length)),getMaxRows:()=>10000,getMaxColumns:()=>26,setFrozenRows(){},
+      let width=26;
+      const s={data,getName:()=>name,setName(n){sheets.delete(name);name=n;sheets.set(n,s);},getParent:()=>b,getSheetId:()=>num,getLastRow:()=>data.length,getMaxRows:()=>10000,getMaxColumns:()=>width,insertColumnsAfter(_,count){width+=count;},hideColumns(){},setFrozenRows(){},
         getRange(r,c=1,height=1,width=1){
-          if(typeof r==='string')r=1;
+          if(typeof r==='string'){const a=r.match(/^([A-Z]+)(\d+)?/);r=Number(a[2])||1;c=colNumber(a[1]);}
           function read(i,j){
             const row=data[r-1+i]||[],col=c-1+j,value=row[col]??'';
             return value;
           }
           const o={getValues:()=>Array.from({length:height},(_,i)=>Array.from({length:width},(_,j)=>read(i,j))),
             getDisplayValues:()=>o.getValues().map(v=>v.map(String)),setValues(rows){rows.forEach((row,i)=>{const x=data[r-1+i]??=[];row.forEach((v,j)=>x[c-1+j]=v);});return o;}};
+          o.setValue=v=>o.setValues([[v]]);
+          o.createTextFinder=key=>({matchEntireCell:()=>({findAll:()=>o.getValues().flatMap((row,i)=>String(row[0])===key?[{getRow:()=>r+i}]:[])})});
           for(const k of ['setNumberFormat','setBackground','setFontColor','setFontWeight'])o[k]=()=>o;
           return o;
         }};
@@ -29,13 +32,15 @@ function context({standalone=false,quickInstall=false,beforeSetup}={}){
     PropertiesService:{getScriptProperties:()=>propsAPI},LockService:{getUserLock:()=>({tryLock:()=>true,releaseLock(){}}),getScriptLock:()=>({hasLock:()=>locked,waitLock(){assert(!locked);locked=true;},releaseLock(){locked=false;}})},
     ScriptApp:{AuthMode:{FULL:'FULL'},requireAllScopes(mode){assert.equal(mode,'FULL');},getProjectTriggers:()=>[{getHandlerFunction:()=> 'repairAttendance_'}]},
     Utilities:{getUuid:crypto.randomUUID,formatDate:d=>new Date(+d+32400000).toISOString().slice(0,10),DigestAlgorithm:{SHA_256:'sha256'},computeDigest:(a,s)=>crypto.createHash(a).update(s).digest(),base64EncodeWebSafe:b=>Buffer.from(b).toString('base64url')},
-    Sheets:{Spreadsheets:{Values:{batchGet(id,{ranges}){return {valueRanges:ranges.map(range=>{const [name,cells]=range.split('!'),s=books.get(id).getSheetByName(name);
-      const match=cells.match(/([A-Z]+)(\d+):([A-Z]+)(\d*)/),col=c=>c.charCodeAt(0)-64,first=Number(match[2]),height=(Number(match[4])||s.getLastRow())-first+1;
-      return {values:height>0?s.getRange(first,col(match[1]),height,col(match[3])-col(match[1])+1).getDisplayValues():[]};})};},
+    Sheets:{Spreadsheets:{Values:{batchGet(id,{ranges,valueRenderOption}){return {valueRanges:ranges.map(range=>{const [name,cells]=range.split('!'),s=books.get(id).getSheetByName(name);
+      const match=cells.match(/([A-Z]+)(\d+):([A-Z]+)(\d*)/),col=colNumber,first=Number(match[2]),height=(Number(match[4])||s.getLastRow())-first+1;
+      return {values:height>0?s.getRange(first,col(match[1]),height,col(match[3])-col(match[1])+1)[valueRenderOption==='FORMATTED_VALUE'?'getDisplayValues':'getValues']():[]};})};},
       append({values},id,range){const s=books.get(id).getSheetByName(range.split('!')[0]);s.getRange(s.getLastRow()+1,1,1,values[0].length).setValues(values);}},
       batchUpdate({requests},id){
         if(failure==='before'){failure='';throw Error('before write');}
-        for(const {updateCells:u} of requests){const sh=[...books.get(id).sheets.values()][u.start.sheetId];
+        for(const {updateCells:u,appendCells:a} of requests){
+          if(a){const sh=books.get(id).getSheets().find(s=>s.getSheetId()===a.sheetId);sh.data.push(a.rows[0].values.map(v=>Object.values(v.userEnteredValue)[0]));continue;}
+          const sh=[...books.get(id).sheets.values()][u.start.sheetId];
           const vals=u.rows[0].values.map(c=>Object.values(c.userEnteredValue||{})[0]??'');
           sh.getRange(u.start.rowIndex+1,u.start.columnIndex+1,1,vals.length).setValues([vals]);}
         if(failure==='after'){failure='';throw Error('lost acknowledgement');}
@@ -48,6 +53,7 @@ function context({standalone=false,quickInstall=false,beforeSetup}={}){
   return {api:sandbox,book:books.get(props.get('AB_BOOK')),listing:books.get(props.get('AB_SANDBOX_LISTING')),props,as:v=>identity=v,fail:v=>failure=v};
 }
 module.exports={context};
+function colNumber(s){return [...s].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);}
 if(require.main===module){
 let passed=0;
 function test(title,fn){fn();passed++;console.log('PASS '+title);}
@@ -106,7 +112,7 @@ test('new setup is independent and records just the six time-event fields',()=>{
   f.fail('before');assert.throws(()=>v.savePunch(two));v.repairAttendance_();
   assert.equal(v.punchStatus(day,'OUT',two.id).own,true);
   assert.equal(v.savePunch(kindId('OUT')).own,false);
-  assert.equal(f.book.getSheetByName('EVENTS_'+day.slice(0,7).replace('-','')).data[0].length,12);
+  assert.equal(f.book.getSheetByName('EVENTS_'+day.slice(0,7).replace('-','')).data[0].length,15);
   assert.throws(()=>v.enableSessionSandbox_(),/모드 변경/);
 });
 test('start blocks checkout and pausing allows checkout immediately',()=>{
@@ -126,7 +132,7 @@ test('lost write and acknowledgement, account and role isolation',()=>{
 });
 test('legacy month and schedule use original IN/OUT positions and ignore retired data',()=>{
   const f=context({standalone:true}),v=f.api,sh=f.book.getSheetByName('EVENTS_'+day.slice(0,7).replace('-','')),schedule=f.book.getSheetByName('SCHEDULE');
-  sh.data[0].splice(6,0,...Array(6).fill('legacy fields'));sh.data[0].push(...Array(6).fill('legacy fields'));
+  sh.data[0].length=12;sh.data[0].splice(6,0,...Array(6).fill('legacy fields'));sh.data[0].push(...Array(6).fill('legacy fields'));
   schedule.data[0].splice(7,0,'Planned location');
   schedule.data.push([day,'M001','09:00','18:00','60','0','휴무','retired value','0.5','staff note']);
   v.setupAttendanceBoard_();

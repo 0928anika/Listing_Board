@@ -18,8 +18,8 @@ function nav(){
 }
 function daily(day){
   const rows=report.rows.filter(r=>r.day===day),n=names(),worked=rows.filter(r=>r.arrive);
-  const metrics=[['근무 예정',rows.filter(r=>r.scheduled).length],['출근 완료',worked.length],['현재 근무',worked.filter(r=>!r.leave&&day===report.today).length],['퇴근 완료',worked.filter(r=>r.leave).length],['미출근',rows.filter(r=>r.scheduled&&!r.arrive).length],['지각',rows.filter(r=>r.inStamp==='지각').length],['휴가·휴무',rows.filter(r=>r.absence).length],['기록 누락',rows.filter(r=>r.missing).length]];
-  return '<div class="numbers">'+metrics.map(([k,v])=>'<div class="metric"><small>'+esc(k)+'</small><strong>'+v+'</strong></div>').join('')+'</div>' + '<div class="tablebox"><table><thead><tr>'+['팀원','예정 출퇴근','출근','퇴근','경과','인정','특이사항'].map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr><th><button class="link" data-detail="'+esc(r.member)+'" data-day="'+day+'">'+esc(n[r.member])+'</button></th><td>'+stampTime(r.scheduleStart)+' / '+stampTime(r.scheduleEnd)+'</td><td>'+stamp(r,'IN')+'</td><td>'+stamp(r,'OUT')+'</td><td>'+(r.elapsed===null?'—':durationLabel(r.elapsed))+'</td><td>'+durationLabel(r.credit)+'</td><td>'+esc(r.notes)+'</td></tr>').join('')+'</tbody></table></div>';
+  const metrics=[['근무 예정',rows.filter(r=>r.scheduled).length],['출근 완료',worked.length],['현재 근무',worked.filter(r=>!r.leave&&!r.autoClosed&&day===report.today).length],['퇴근 완료',worked.filter(r=>r.leave).length],['미출근',rows.filter(r=>r.scheduled&&!r.arrive).length],['지각',rows.filter(r=>r.inStamp==='지각').length],['휴가·휴무',rows.filter(r=>r.absence).length],['기록 누락',rows.filter(r=>r.missing).length]];
+  return '<div class="numbers">'+metrics.map(([k,v])=>'<div class="metric"><small>'+esc(k)+'</small><strong>'+v+'</strong></div>').join('')+'</div>' + '<div class="tablebox"><table><thead><tr>'+['팀원','예정 출퇴근','출근','퇴근','경과','인정','특이사항'].map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr><th><button class="link" data-detail="'+esc(r.member)+'" data-day="'+day+'">'+esc(n[r.member])+'</button></th><td>'+stampTime(r.scheduleStart)+' / '+stampTime(r.scheduleEnd)+'</td><td>'+stamp(r,'IN')+'</td><td>'+stamp(r,'OUT')+'</td><td>'+(r.elapsed===null?(r.autoClosed?'미확정':'—'):durationLabel(r.elapsed))+'</td><td>'+durationLabel(r.credit)+'</td><td>'+esc(r.notes)+'</td></tr>').join('')+'</tbody></table></div>';
 }
 function calendar(day){
   const first=new Date(report.month+'-01T12:00:00Z').getUTCDay();
@@ -52,11 +52,12 @@ async function load(){
 function detail(id,day){
   const r=report.rows.find(r=>r.member===id&&r.day===day),d=$('detail');d.hidden=false;
   d.innerHTML='<h3>'+esc(names()[id])+' · '+day+'</h3><p>'+esc(r.notes)+'</p>'+['IN','OUT'].map(k=>{
-    const e=k==='IN'?r.arrive:r.leave;if(!e)return '<p>'+k+' 기록 없음</p>';
-    return '<p>'+stamp(r,k)+' 최초 '+stampTime(e.original)+' · '+esc(e.reason)+'</p><form data-edit="'+k+'"><label>정정 시각(서울)<input type="datetime-local" name="at" required></label><label>정정 사유<input name="reason" maxlength="240" required></label><button>정정 기록</button></form>';
+    const e=k==='IN'?r.arrive:r.leave;if(!e&&!(k==='OUT'&&r.closedAt&&r.arrive))return '<p>'+k+' 기록 없음</p>';
+    const closure=k==='OUT'&&r.closedAt?'<p>마감 기준 '+esc(new Date(r.closeDue).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))+' · 자동 처리 '+esc(new Date(r.closedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))+'</p>':'';
+    return closure+'<p>'+stamp(r,k)+(e?.original?' 최초 '+stampTime(e.original):'')+' '+esc(e?.reason)+'</p><form data-edit="'+k+'"><label>확인된 실제 시각(서울)<input type="datetime-local" name="at" required></label><label>정정 사유<input name="reason" maxlength="240" required></label><button>정정 기록</button></form>';
   }).join('');
   d.querySelectorAll('form').forEach(f=>f.onsubmit=async ev=>{ev.preventDefault();const k=f.dataset.edit,e=k==='IN'?r.arrive:r.leave;f.querySelector('button').disabled=true;
-    try{await rpc('correctAttendance',{day:day,member:id,kind:k,event:e.id,before:e.t,at:Date.parse(f.elements.at.value+':00+09:00'),reason:f.elements.reason.value});await load();}catch(err){$('status').textContent=err.message;f.querySelector('button').disabled=false;}});
+    try{await rpc('correctAttendance',{day:day,member:id,kind:k,event:e?.id||'manual-out/'+r.arrive.id,before:e?.t??null,at:Date.parse(f.elements.at.value+':00+09:00'),reason:f.elements.reason.value});rpc('refreshSlackWorkflow').catch(()=>{});await load();}catch(err){$('status').textContent=err.message;f.querySelector('button').disabled=false;}});
   d.scrollIntoView({block:'nearest'});
 }
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.view){view=b.dataset.view;render();}if(b.dataset.date||b.dataset.daily){$('date').value=b.dataset.date||b.dataset.daily;if(b.dataset.daily)view='Daily Register';render();}if(b.dataset.detail)detail(b.dataset.detail,b.dataset.day);});

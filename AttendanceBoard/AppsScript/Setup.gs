@@ -5,8 +5,9 @@ function setupAttendanceBoard() {
 
 const AB_ZONE='Asia/Seoul';
 const AB_EVENT_FIELDS=['Event ID','Member ID','Work Day','Kind','Received ms','Confirmed ms'];
+const AB_CLOSE_FIELDS=['Close due ms','Auto closed ms','Admin confirmed OUT ms'];
 const AB_SCHEMAS={
-  MEMBERS:['Member ID','Slot','Name','Workspace Email','Listing Worker','Role','Active','Listing Audience'],
+  MEMBERS:['Member ID','Slot','Name','Workspace Email','Listing Worker','Role','Active','Listing Audience','Slack User ID','Slack Reminders'],
   SETTINGS:['Key','Value','Notes'],
   SCHEDULE:['Work Day','Member ID','Start HH:mm','End HH:mm','Break minutes','Approved overtime minutes','Leave / status','Leave days','Notes'],
   AUDIT_LOG:['Correction ID','Event ID','Member ID','Work Day','Kind','Previous ms','Corrected ms','Changed ms','Admin','Reason']
@@ -21,10 +22,10 @@ function table_(book,name,headers) {
     if(s.getMaxColumns()<headers.length) s.insertColumnsAfter(s.getMaxColumns(),headers.length-s.getMaxColumns());
     s.getRange(1,1,1,headers.length).setValues([headers]).setBackground('#173f46').setFontColor('white').setFontWeight('bold');
     s.setFrozenRows(1);
-  } else if(name==='MEMBERS' && s.getRange(1,1,1,7).getDisplayValues()[0].join('|')===headers.slice(0,7).join('|') &&
-      (s.getMaxColumns()<8||s.getRange(1,8).getDisplayValues()[0][0]!==headers[7])){
-    if(s.getMaxColumns()<8||s.getLastColumn()>=8)s.insertColumnsAfter(7,1);
-    s.getRange(1,8).setValues([[headers[7]]]);
+  } else if(name==='MEMBERS') {
+    const header=s.getRange(1,1,1,headers.length).getDisplayValues()[0];
+    if(header.some((v,i)=>v!==headers[i] && (i<7 || v!=='')))throw Error('MEMBERS 열 순서를 확인하세요.');
+    if(header.join('|')!==headers.join('|'))s.getRange(1,8,1,3).setValues([headers.slice(7)]);
   } else if(!(name==='SCHEDULE' && legacySchedule_(s)) && s.getRange(1,1,1,headers.length).getDisplayValues()[0].join('|')!==headers.join('|')) throw Error(name+' 열 순서를 확인하세요.');
   return s;
 }
@@ -62,9 +63,14 @@ function setupAttendanceBoard_() {
       ['LISTING_URL','','작업 세션 중지에 사용하는 Listing 시트 또는 웹앱 URL'],
       ['DAY_CUTOFF_HOUR','0','서울 기준 근무일 경계 0~12시'],
       ['DEFAULT_DAYS','','예정 요일 ISO 1~7 쉼표 구분. 미설정 시 개별 일정만 사용'],
-      ['DEFAULT_START','','HH:mm'],['DEFAULT_END','','HH:mm'],['DEFAULT_BREAK','','휴게 분. 미입력 시 인정시간 미확정'],
+      ['DEFAULT_START','09:30','HH:mm'],['DEFAULT_END','','HH:mm'],['DEFAULT_BREAK','','휴게 분. 미입력 시 인정시간 미확정'],
       ['EARLY_IN_MIN','','조기출근 기준 분'],['LATE_GRACE_MIN','','지각 유예 분'],['EARLY_OUT_MIN','','조기퇴근 유예 분'],['OVERTIME_MIN','','연장근무 표시 기준 분'],['MISSING_GRACE_MIN','','예정 시각 이후 누락 판정 유예 분']
     ]);
+    setupSlackSchema_(book);
+    const closeKeys=new Set(records_(book,'SETTINGS').map(r=>r[0]));
+    const closeSettings=[['AUTO_CLOSE_TIME','23:50','서울 기준 퇴근 미기록 마감 HH:mm'],['NIGHT_CLOSE_GRACE_MIN','30','마감 이후까지 승인된 일정의 종료 후 퇴근 입력 유예 분'],['AUTO_CLOSE_FROM',today_(Date.now(),settings_(book)),'자동 마감 적용 첫 근무일 yyyy-MM-dd']];
+    const newSettings=closeSettings.filter(r=>!closeKeys.has(r[0]));
+    if(newSettings.length)settings.getRange(settings.getLastRow()+1,1,newSettings.length,3).setValues(newSettings);
     book.getSheetByName('SCHEDULE').getRange('A:D').setNumberFormat('@');
     if(!p.getProperty('AB_MODE'))p.setProperty('AB_MODE','STANDALONE');
     if(p.getProperty('AB_MODE')==='SANDBOX')setupMockListing_(p);
@@ -119,7 +125,7 @@ function records_(book,name) {
 function enabled_(v){return String(v).trim().toUpperCase()==='TRUE';}
 function roster_(book,source) {
   const rows=(source||records_(book,'MEMBERS')).filter(r=>r.some(Boolean));
-  const members=rows.map(r=>({id:String(r[0]||'').trim(),slot:Number(r[1]),name:String(r[2]||'').trim(),email:String(r[3]||'').trim().toLowerCase(),worker:String(r[4]||'').trim(),role:String(r[5]||'').trim(),active:enabled_(r[6]),reminderTarget:String(r[7]||'').trim()==='WORKER'}));
+  const members=rows.map(r=>({id:String(r[0]||'').trim(),slot:Number(r[1]),name:String(r[2]||'').trim(),email:String(r[3]||'').trim().toLowerCase(),worker:String(r[4]||'').trim(),role:String(r[5]||'').trim(),active:enabled_(r[6])}));
   for(const key of ['id','slot','email','worker']) {
     const keys=members.map(m=>m[key]);
     if(keys.some(k=>!k)||new Set(keys).size!==keys.length) throw Error('MEMBERS의 '+key+' 중복 또는 누락을 확인하세요.');
@@ -134,10 +140,10 @@ function context_(admin) {
   const p=PropertiesService.getScriptProperties().getProperties(), id=p.AB_BOOK;
   if(!id) throw Error('관리자가 초기화를 먼저 실행해야 합니다.');
   if(!p.AB_DOMAIN||email.split('@')[1]!==p.AB_DOMAIN)throw Error('사내 계정으로 접속하세요.');
-  const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:['MEMBERS!A2:H','SETTINGS!A2:B'],valueRenderOption:'FORMATTED_VALUE'}).valueRanges;
+  const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:['MEMBERS!A2:G','SETTINGS!A2:B'],valueRenderOption:'FORMATTED_VALUE'}).valueRanges;
   const book=SpreadsheetApp.openById(id), roster=roster_(book,values[0].values||[]), member=roster.find(m=>m.email===email&&m.active);
   if(!member || (admin&&member.role!=='ADMIN')) throw Error('이 화면의 접근 권한이 없습니다.');
-  return {book:book,roster:roster,member:member,settings:Object.fromEntries((values[1].values||[]).map(r=>[r[0],r[1]||''])),mode:p.AB_MODE,paused:p.AB_PAUSED==='1'};
+  return {book:book,roster:roster,member:member,settings:Object.fromEntries((values[1].values||[]).map(r=>[r[0],r[1]||''])),mode:p.AB_MODE,paused:p.AB_PAUSED==='1',slackEnabled:!!p.AB_SLACK_BOOK};
 }
 function connectListingCopy_(){
   const ctx=context_(true),p=PropertiesService.getScriptProperties();
@@ -163,12 +169,11 @@ function validDay_(day) {
 function monthSheet_(book,day,create,slot) {
   const name='EVENTS_'+day.slice(0,7).replace('-','');
   let s=book.getSheetByName(name);
-  if(!s && create) s=table_(book,name,['IN','OUT'].flatMap(k=>AB_EVENT_FIELDS.map(f=>k+' '+f)));
+  if(!s && create) s=table_(book,name,['IN','OUT'].flatMap(k=>AB_EVENT_FIELDS.map(f=>k+' '+f)).concat(AB_CLOSE_FIELDS));
   if(s && create && s.getMaxRows()<slot*31+1) s.insertRowsAfter(s.getMaxRows(),slot*31+1-s.getMaxRows());
   return s;
 }
 function doGet(e) {
-  if(e?.parameter?.view==='listingProbe'||e?.parameter?.view==='listingClockIn')return listingReminderPage_(e.parameter);
   const view=e?.parameter?.view,page=view==='admin'?'Admin':view==='measure'?'Measure':'Worker';
   // Worker is a static shell. Its first RPC checks identity and returns only this member's record.
   if(page!=='Worker'){

@@ -4,7 +4,7 @@ Google Apps Script 기반 리스팅 운영 및 분석 코드입니다.
 
 - `apps-script/`: 운영 스프레드시트용 코드. B008 / P012 기준.
 - `analytics-script/`: 별도 분석 스프레드시트용 코드. A009 개발본: 2P·3P 분리, 크롤링+리스팅 전체 VI/d, 현재 잔량 필요 d 및 월별 요청 계획.
-- [POS 시트 일괄 조회](utilities/pos-sheet-finder/README.md): 폴더·하위 폴더의 POS 탭을 찾는 독립 유틸리티입니다. 새 결과 파일, 실패 기록, 중단 후 자동/수동 재개를 지원합니다.
+- [POS 시트 일괄 조회](utilities/pos-sheet-finder/README.md): 폴더·하위 폴더의 Google 시트·XLS·XLSX에서 POS 탭을 찾는 독립 유틸리티입니다. Excel 변환 없이 조회합니다. 새 결과 파일, 실패 기록, 중단 후 자동/수동 재개를 지원합니다.
 - [AttendanceBoard](AttendanceBoard/설치-배포-롤백.md): 회사 계정으로 출퇴근 시각과 근무시간을 기록하는 독립 웹앱입니다. 작업자 화면과 관리자 일간·달력·월간 근태부를 제공합니다.
 
 각 폴더는 서로 다른 Apps Script 프로젝트입니다. 각 프로젝트에 해당 폴더만 적용합니다. Google 스프레드시트 데이터, 인증 파일 및 실제 프로젝트 연결 정보는 포함하지 않습니다.

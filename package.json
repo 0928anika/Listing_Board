@@ -3,6 +3,6 @@
   "private": true,
   "scripts": {
     "test": "node scripts/check-listing-analytics.cjs && node scripts/check-crawl-analytics.cjs && node scripts/check-day-planning.cjs && node scripts/check-leadership-report.cjs && node scripts/check-regular-report.cjs && node scripts/check-november-expansion.cjs && node scripts/check-request-leadtime.cjs && node scripts/check-crawl-supply-forecast.cjs && node scripts/check-november-2p.cjs",
-    "test:pos-finder": "node scripts/check-pos-sheet-finder.cjs"
+    "test:pos-finder": "node scripts/check-pos-excel.cjs && node scripts/check-pos-sheet-finder.cjs"
   }
 }

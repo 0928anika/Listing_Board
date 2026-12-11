@@ -4,7 +4,7 @@ const POS_SCAN_KEY='POS_SHEET_FINDER_V1',POS_SCAN_CANCEL='POS_SHEET_FINDER_CANCE
 const POS_SCAN_FOLDER='application/vnd.google-apps.folder',POS_SCAN_SHEET='application/vnd.google-apps.spreadsheet',POS_SCAN_SHORTCUT='application/vnd.google-apps.shortcut';
 
 function openPosSheetFinderMenu(){
-  SpreadsheetApp.getUi().createMenu('POS 탭 조회').addItem('폴더 조회 시작','startPosSheetScan').addItem('이어서 조회','resumePosSheetScan').addItem('실패 항목 재시도','retryFailedPosSheetScan').addItem('현재 작업 취소','cancelPosSheetScan').addToUi();
+  SpreadsheetApp.getUi().createMenu('POS 탭 조회').addItem('폴더 조회 시작','startPosSheetScan').addItem('이어서 조회','resumePosSheetScan').addItem('실패 항목 재시도','retryFailedPosSheetScan').addItem('하위 폴더 다시 확인','recheckPosSheetFolders').addItem('현재 작업 취소','cancelPosSheetScan').addToUi();
 }
 function startPosSheetScan(folderUrlOrId){
   let input=typeof folderUrlOrId==='string'?folderUrlOrId:POS_SCAN_OPTIONS.folderInput;
@@ -50,7 +50,7 @@ function resumePosSheetScan(event){
       posScanSave_(job);
       if(Date.now()-ctx.lastSummary>5000){posScanSummary_(ctx);ctx.lastSummary=Date.now();}
     }
-    if(job.status!=='CANCELLED'&&job.cursor>ctx.tasks.length+1)job.status='COMPLETE';
+    if(job.status!=='CANCELLED'&&job.cursor>ctx.tasks.length+1){const pending=ctx.tasks.findIndex(t=>!['DONE','FAILED'].includes(t[4]));if(pending>=0)job.cursor=pending+2;else job.status='COMPLETE';}
     if(job.status!=='RUNNING')posScanDeleteTrigger_(job);
     posScanSave_(job);posScanSummary_(ctx);console.log(JSON.stringify({status:job.status,url:job.url}));return {status:job.status,url:job.url};
   }catch(error){
@@ -61,6 +61,11 @@ function resumePosSheetScan(event){
 function retryFailedPosSheetScan(){
   const lock=LockService.getUserLock();if(!lock.tryLock(1000))throw Error('현재 조회가 끝난 후 재시도하세요.');
   try{const job=posScanLoad_();if(!job)throw Error('조회 이력이 없습니다.');if(job.status==='RUNNING')throw Error('진행 중인 조회가 끝난 후 재시도하세요.');const ctx=posScanContext_(job);ctx.tasks.forEach((task,i)=>{if(task[4]==='FAILED'){task[4]='TODO';ctx.queue.getRange(i+2,1,1,8).setValues([task]);}});job.cursor=2;job.status='PAUSED';job.message='실패 항목 재시도';PropertiesService.getUserProperties().deleteProperty(POS_SCAN_CANCEL);posScanSave_(job);}finally{lock.releaseLock();}
+  return resumePosSheetScan();
+}
+function recheckPosSheetFolders(){
+  const lock=LockService.getUserLock();if(!lock.tryLock(1000))throw Error('현재 조회가 끝난 후 다시 확인하세요.');
+  try{const job=posScanLoad_();if(!job)throw Error('먼저 startPosSheetScan을 실행하세요.');if(job.status==='RUNNING')throw Error('진행 중인 조회가 끝난 후 다시 확인하세요.');const ctx=posScanContext_(job);ctx.tasks.forEach((task,i)=>{if(task[0]==='FOLDER'){task[3]='';task[4]='TODO';task[6]='';ctx.queue.getRange(i+2,1,1,8).setValues([task]);}});job.cursor=2;job.status='PAUSED';job.message='기존 결과 유지 · 전체 하위 폴더 재확인';PropertiesService.getUserProperties().deleteProperty(POS_SCAN_CANCEL);posScanSave_(job);}finally{lock.releaseLock();}
   return resumePosSheetScan();
 }
 function cancelPosSheetScan(){
@@ -86,21 +91,27 @@ function posScanContext_(job){
   const output=SpreadsheetApp.openById(job.outputId),get=id=>{const s=output.getSheets().find(s=>s.getSheetId()===id);if(!s)throw Error('결과 파일의 유틸리티 시트가 삭제됐습니다. 새 조회를 시작하세요.');return s;};
   const queue=get(job.queueId),results=get(job.resultsId),errors=get(job.errorsId),tasks=queue.getLastRow()>1?queue.getRange(2,1,queue.getLastRow()-1,8).getValues():[];
   const urls=new Set(results.getLastRow()>1?results.getRange(2,3,results.getLastRow()-1,1).getValues().flat().filter(Boolean):[]),errorKeys=new Set(errors.getLastRow()>1?errors.getRange(2,7,errors.getLastRow()-1,1).getValues().flat().filter(Boolean):[]);
-  return {job,queue,results,errors,summary:get(job.summaryId),tasks,seen:new Set(tasks.map(t=>t[0]+'|'+t[1])),urls,errorKeys,lastSummary:Date.now()};
+  function ensure(field,name,headers){if(job[field])return get(job[field]);const s=output.getSheets().find(s=>s.getName()===name)||output.insertSheet(name);s.getRange(1,1,1,headers.length).setValues([headers]);s.setFrozenRows(1);job[field]=s.getSheetId();posScanSave_(job);return s;}
+  const audit=ensure('auditId','탐색 내역',['상위 폴더 ID','항목 ID','항목명','파일 형식(MIME)','처리 구분','바로가기 대상 ID','URL']),folders=ensure('foldersId','폴더별 탐색',['폴더명','폴더 URL','상태','발견 항목','시트 항목(바로가기 포함)','하위 폴더 항목','제외 항목']);
+  const auditRows=audit.getLastRow()>1?audit.getRange(2,1,audit.getLastRow()-1,7).getValues():[];
+  return {job,queue,results,errors,audit,folders,auditRows,auditSeen:new Set(auditRows.map(r=>r[0]+'|'+r[1])),verifiedFolders:new Set(),summary:get(job.summaryId),tasks,seen:new Set(tasks.map(t=>t[0]+'|'+t[1])),urls,errorKeys,lastSummary:Date.now()};
 }
 function posScanWriteRows_(sheet,row,values,width){const needed=row+values.length-1;if(sheet.getMaxRows()<needed)sheet.insertRowsAfter(sheet.getMaxRows(),Math.max(needed-sheet.getMaxRows(),500));sheet.getRange(row,1,values.length,width).setValues(values);}
 function posScanWriteTask_(ctx,task){ctx.queue.getRange(ctx.job.cursor,1,1,8).setValues([task]);}
 function posScanFolder_(ctx,task,deadline){
-  if(!task[6]){const meta=posScanGet_('https://www.googleapis.com/drive/v3/files/'+task[1]+'?supportsAllDrives=true&fields=id,name,mimeType,driveId,resourceKey',task[5],task[1],deadline);if(meta.mimeType!==POS_SCAN_FOLDER)throw Error('폴더가 삭제됐거나 폴더가 아닙니다.');task[6]=meta.driveId||'user';task[5]=task[5]||meta.resourceKey||'';posScanWriteTask_(ctx,task);}
-  const query="'"+task[1]+"' in parents and trashed = false and (mimeType = '"+POS_SCAN_FOLDER+"' or mimeType = '"+POS_SCAN_SHEET+"' or mimeType = '"+POS_SCAN_SHORTCUT+"')";
+  if(!ctx.verifiedFolders.has(task[1])){const meta=posScanGet_('https://www.googleapis.com/drive/v3/files/'+task[1]+'?supportsAllDrives=true&fields=id,name,mimeType,driveId,resourceKey',task[5],task[1],deadline);if(meta.mimeType!==POS_SCAN_FOLDER)throw Error('폴더가 삭제됐거나 폴더가 아닙니다.');task[6]=meta.driveId||'user';task[5]=task[5]||meta.resourceKey||'';posScanWriteTask_(ctx,task);ctx.verifiedFolders.add(task[1]);}
+  const query="'"+task[1]+"' in parents and trashed = false";
   const params={q:query,pageSize:POS_SCAN_OPTIONS.pageSize,fields:'nextPageToken,incompleteSearch,files(id,name,mimeType,resourceKey,driveId,shortcutDetails)',supportsAllDrives:true,includeItemsFromAllDrives:true,corpora:task[6]==='user'?'user':'drive'};if(task[6]!=='user')params.driveId=task[6];if(task[3])params.pageToken=task[3];
-  const page=posScanGet_('https://www.googleapis.com/drive/v3/files?'+Object.keys(params).map(k=>encodeURIComponent(k)+'='+encodeURIComponent(params[k])).join('&'),task[5],task[1],deadline);if(page.incompleteSearch)throw Error('Drive가 불완전 탐색을 반환했습니다. 실패 폴더를 재시도하세요.');
-  const additions=[];(page.files||[]).forEach(file=>{
+  const page=posScanGet_('https://www.googleapis.com/drive/v3/files?'+Object.keys(params).map(k=>encodeURIComponent(k)+'='+encodeURIComponent(params[k])).join('&'),task[5],task[1],deadline);if(page.incompleteSearch)throw Error('Drive가 불완전 탐색을 반환했습니다. 실패 폴더를 재시도하세요.');if(page.files!==undefined&&!Array.isArray(page.files))throw Error('Drive 파일 목록 응답 형식 오류');
+  const additions=[],auditAdditions=[];(page.files||[]).forEach(file=>{
     const link=file.mimeType===POS_SCAN_SHORTCUT?file.shortcutDetails:null,mime=link?link.targetMimeType:file.mimeType,id=link?link.targetId:file.id;
+    const kind=id===ctx.job.outputId?'제외: 이번 결과 파일':mime===POS_SCAN_FOLDER?(link?'폴더 바로가기':'하위 폴더'):mime===POS_SCAN_SHEET?(link?'시트 바로가기':'Google 스프레드시트'):file.mimeType===POS_SCAN_SHORTCUT?'제외: 다른/미확인 바로가기':/excel|spreadsheetml|ms-excel/i.test(file.mimeType||'')?'제외: Excel 파일':'제외: 기타 형식';
+    const auditKey=task[1]+'|'+file.id;if(!ctx.auditSeen.has(auditKey)){ctx.auditSeen.add(auditKey);auditAdditions.push([task[1],file.id,posScanLiteral_(file.name),file.mimeType,kind,link?link.targetId||'':'',file.mimeType===POS_SCAN_FOLDER?'https://drive.google.com/drive/folders/'+file.id:'https://drive.google.com/file/d/'+file.id+'/view']);}
     if(![POS_SCAN_FOLDER,POS_SCAN_SHEET].includes(mime)||!id||id===ctx.job.outputId)return;
-    const type=mime===POS_SCAN_FOLDER?'FOLDER':'SHEET',key=type+'|'+id;if(ctx.seen.has(key))return;ctx.seen.add(key);additions.push([type,id,posScanLiteral_(file.name),'','TODO',link?link.targetResourceKey||'':file.resourceKey||'',link?'':file.driveId||'user',0]);
+    const type=mime===POS_SCAN_FOLDER?'FOLDER':'SHEET',key=type+'|'+id;if(ctx.seen.has(key))return;ctx.seen.add(key);additions.push([type,id,posScanLiteral_(file.name),'','TODO',link?link.targetResourceKey||'':file.resourceKey||'',link?'':file.driveId||task[6]||'',0]);
   });
   if(additions.length){posScanWriteRows_(ctx.queue,ctx.tasks.length+2,additions,8);ctx.tasks.push(...additions);}
+  if(auditAdditions.length){posScanWriteRows_(ctx.audit,ctx.auditRows.length+2,auditAdditions,7);ctx.auditRows.push(...auditAdditions);}
   task[3]=page.nextPageToken||'';task[4]=task[3]?'TODO':'DONE';posScanWriteTask_(ctx,task);
 }
 function posScanFile_(ctx,task,deadline){
@@ -119,13 +130,17 @@ function posScanSummary_(ctx){
   const files=ctx.tasks.filter(t=>t[0]==='SHEET'),failedFiles=files.filter(t=>t[4]==='FAILED').length,failedFolders=ctx.tasks.filter(t=>t[0]==='FOLDER'&&t[4]==='FAILED').length,matchedFiles=new Set(Array.from(ctx.urls,url=>(url.match(/\/d\/([^/]+)/)||[])[1]).filter(Boolean));
   const label=ctx.job.status==='COMPLETE'?(failedFiles||failedFolders?'완료 · 일부 실패':'완료'):ctx.job.status==='RUNNING'?(ctx.job.autoResume?'진행 중 · 자동 계속':'진행 중 · 수동 이어서 실행 필요'):ctx.job.status;
   ctx.summary.getRange(1,1,15,2).setValues([['POS 시트 일괄 조회',label],['대상 폴더',posScanLiteral_(ctx.job.rootName)],['전체 탐색 파일 수 (시도 완료)',files.filter(t=>['DONE','FAILED'].includes(t[4])).length],['발견한 스프레드시트 수',files.length],['조건 충족 파일 수',matchedFiles.size],['조건 충족 시트 수',ctx.urls.size],['조회 성공 파일 수',files.filter(t=>t[4]==='DONE').length],['실패 파일 수',failedFiles],['실패 폴더 수',failedFolders],['결과 파일',ctx.job.url],['시작 시각',ctx.job.started],['마지막 갱신',new Date().toISOString()],['진행 메시지',posScanLiteral_(ctx.job.message)],['집계 범위','접근 가능한 Google 스프레드시트. 실패 폴더 하위는 누락될 수 있음.'],['원본 보호','원본 메타데이터 GET만 사용. 새 결과 파일 자체는 탐색에서 제외.']]);ctx.summary.setColumnWidth(1,270);ctx.summary.setColumnWidth(2,600);
+  const byParent=new Map();ctx.auditRows.forEach(r=>{if(!byParent.has(r[0]))byParent.set(r[0],[0,0,0,0]);const g=byParent.get(r[0]);g[0]++;if(['Google 스프레드시트','시트 바로가기'].includes(r[4]))g[1]++;if(['하위 폴더','폴더 바로가기'].includes(r[4]))g[2]++;if(String(r[4]).startsWith('제외:'))g[3]++;});
+  const folders=ctx.tasks.filter(t=>t[0]==='FOLDER'),folderRows=folders.map(t=>[t[2],'https://drive.google.com/drive/folders/'+t[1],t[4],...(byParent.get(t[1])||[0,0,0,0])]);if(folderRows.length)posScanWriteRows_(ctx.folders,2,folderRows,7);
+  const extras=ctx.auditRows.filter(r=>String(r[4]).startsWith('제외:')&&r[5]!==ctx.job.outputId&&r[1]!==ctx.job.outputId);
+  posScanWriteRows_(ctx.summary,16,[['대상 폴더 URL','https://drive.google.com/drive/folders/'+ctx.job.rootId],['발견한 폴더 수 (루트 포함)',folders.length],['탐색 완료 폴더 수',folders.filter(t=>t[4]==='DONE').length],['제외 항목 수 (조회 형식 아님)',extras.length],['그중 Excel 파일',extras.filter(r=>r[4]==='제외: Excel 파일').length],['탐색 상세','폴더별 탐색 / 탐색 내역 탭에서 폴더·제외 파일을 확인하세요.']],2);
 }
 function posScanGet_(url,resourceKey,fileId,deadline){
   for(let attempt=0;attempt<4;attempt++){
     if(Date.now()+10000>=deadline){const error=new Error('실행시간 예산 도달');error.posYield=true;throw error;}
     const headers={Authorization:'Bearer '+ScriptApp.getOAuthToken()};if(resourceKey)headers['X-Goog-Drive-Resource-Keys']=fileId+'/'+resourceKey;
     let response;try{response=UrlFetchApp.fetch(url,{method:'get',headers,muteHttpExceptions:true});}catch(error){if(attempt<3){Utilities.sleep(500*Math.pow(2,attempt));continue;}throw error;}
-    const status=response.getResponseCode();let data;try{data=JSON.parse(response.getContentText());}catch(ignored){data={};}
+    const status=response.getResponseCode();let data;try{data=JSON.parse(response.getContentText());if(!data||typeof data!=='object'||Array.isArray(data))throw Error('JSON 객체 아님');}catch(ignored){if(status>=200&&status<300)throw Error('원본 API가 올바른 JSON 응답을 반환하지 않았습니다.');data={};}
     if(status>=200&&status<300)return data;
     const reason=data.error&&data.error.errors&&data.error.errors[0]&&data.error.errors[0].reason,retry=status===429||status>=500||status===403&&['rateLimitExceeded','userRateLimitExceeded'].includes(reason);
     if(retry&&attempt<3){Utilities.sleep(500*Math.pow(2,attempt));continue;}

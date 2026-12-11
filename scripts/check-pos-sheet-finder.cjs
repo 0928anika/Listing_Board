@@ -14,7 +14,7 @@ function harness(options={}){
   }
   class Tab{
     constructor(book,name){this.book=book;this.name=name;this.id=nextId++;this.data=[];this.maxRows=1000;}
-    setName(name){this.name=name;return this;}getSheetId(){return this.id;}getLastRow(){let i=this.data.length;while(i&&!(this.data[i-1]||[]).some(v=>v!==''&&v!==undefined))i--;return i;}
+    getName(){return this.name;}setName(name){this.name=name;return this;}getSheetId(){return this.id;}getLastRow(){let i=this.data.length;while(i&&!(this.data[i-1]||[]).some(v=>v!==''&&v!==undefined))i--;return i;}
     getRange(...args){return new Range(this,...args);}getMaxRows(){return this.maxRows;}insertRowsAfter(last,count){assert.equal(last,this.maxRows);this.maxRows+=count;}setFrozenRows(){}setColumnWidths(){}setColumnWidth(){}hideColumns(){}hideSheet(){}
   }
   class Book{
@@ -25,7 +25,7 @@ function harness(options={}){
     calls.push({url,opts});assert.equal(opts.method,'get');assert.equal(opts.headers.Authorization,'Bearer test-oauth-token');time+=state.latency;
     const u=new URL(url);let status=200,body;
     if(u.hostname==='www.googleapis.com'&&u.pathname.startsWith('/drive/v3/files/')){
-      const id=u.pathname.split('/').pop();if(id===ROOT||id===SUB)body={id,name:id,mimeType:FOLDER,driveId:'TEAM_DRIVE_1'};else if(id===LOCKED){status=403;body={error:{message:'permission denied'}};}else{status=404;body={error:{message:'missing root'}};}
+      const id=u.pathname.split('/').pop();if(id===ROOT||id===SUB)body={id,name:id,mimeType:FOLDER,driveId:'TEAM_DRIVE_1'};else if(id===LOCKED){if(state.denied){status=403;body={error:{message:'permission denied'}};}else body={id,name:'Unlocked',mimeType:FOLDER,driveId:'TEAM_DRIVE_1'};}else if(id.startsWith('DEEP_FOLDER_'))body={id,name:id,mimeType:FOLDER,driveId:'TEAM_DRIVE_1'};else{status=404;body={error:{message:'missing root'}};}
     }else if(u.hostname==='www.googleapis.com'&&u.pathname==='/drive/v3/files'){
       assert.equal(u.searchParams.get('supportsAllDrives'),'true');assert.equal(u.searchParams.get('includeItemsFromAllDrives'),'true');const parent=(u.searchParams.get('q').match(/^'([^']+)'/)||[])[1],token=u.searchParams.get('pageToken');
       if(parent===ROOT){assert.equal(u.searchParams.get('corpora'),'drive');assert.equal(u.searchParams.get('driveId'),'TEAM_DRIVE_1');if(token&&state.expireToken){state.expireToken=false;status=400;body={error:{message:'invalid page token'}};}else if(!token){body={nextPageToken:'NEXT',files:[{id:SUB,name:'Sub',mimeType:FOLDER,driveId:'TEAM_DRIVE_1'},{id:A,name:'File A',mimeType:SHEET},{id:'shortcutA',name:'Duplicate A',mimeType:SHORT,shortcutDetails:{targetId:A,targetMimeType:SHEET}},{id:'cycle',name:'Back to root',mimeType:SHORT,shortcutDetails:{targetId:ROOT,targetMimeType:FOLDER}}]};}else body={files:[{id:B,name:'File B',mimeType:SHEET},{id:BAD,name:'Forbidden',mimeType:SHEET},...Array.from(books.keys(),id=>({id,name:'Output',mimeType:SHEET}))]};}
@@ -37,7 +37,13 @@ function harness(options={}){
       else if(id===BAD&&state.denied){status=403;body={error:{message:'file permission denied'}};}
       else {const names=id===A?['POS','pre_pos_2026','DEPOSIT','catalog']:id===B?['sales','position']:id===C?['=POS(1)','pOs summary']:['POS restored'];body={spreadsheetId:id,properties:{title:id===C?'=UNSAFE':'Actual '+id},sheets:(state.noMatches?['catalog']:state.manyTabs&&id===A?Array.from({length:1005},(_,i)=>'POS '+i):names).map((title,sheetId)=>({properties:{title,sheetId}}))};}
     }else throw Error('Unexpected URL '+url);
-    return {getResponseCode:()=>status,getContentText:()=>JSON.stringify(body)};
+    if(state.deepChain&&u.pathname==='/drive/v3/files'){
+      const parent=(u.searchParams.get('q').match(/^'([^']+)'/)||[])[1];if(parent===SUB)body.files.push({id:'DEEP_FOLDER_0',name:'Deep 0',mimeType:FOLDER});
+      if(parent&&parent.startsWith('DEEP_FOLDER_')){const n=Number(parent.slice('DEEP_FOLDER_'.length));assert.equal(u.searchParams.get('corpora'),'drive');body={files:n<9?[{id:'DEEP_FOLDER_'+(n+1),name:'Deep '+(n+1),mimeType:FOLDER}]:[{id:'DEEPEST_SHEET_01',name:'Deep spreadsheet',mimeType:SHEET}]};}
+    }
+    if(state.emptyFirstPage&&u.pathname==='/drive/v3/files'&&!u.searchParams.get('pageToken')&&u.searchParams.get('q').includes(ROOT))body={files:[],nextPageToken:'NEXT'};
+    const malformed=state.malformedFolder&&u.pathname==='/drive/v3/files'&&u.searchParams.get('q').includes(SUB);
+    return {getResponseCode:()=>status,getContentText:()=>malformed?'<html>bad response</html>':JSON.stringify(body)};
   }
   const ctx=vm.createContext({Date:Clock,console:{log(){},error(){}},PropertiesService:{getUserProperties:()=>props},LockService:{getUserLock:()=>({tryLock(){if(locked)return false;locked=true;return true;},releaseLock(){locked=false;}})},Utilities:{formatDate:()=> '2026-12-11 12:00:00',getUuid:()=> 'job-'+nextId++,sleep:ms=>{sleeps.push(ms);time+=ms;}},UrlFetchApp:{fetch:api},SpreadsheetApp:{create:()=>new Book(),openById:id=>{assert.ok(books.has(id),'Source spreadsheet must never be opened for writing');return books.get(id);}},ScriptApp:{getOAuthToken:()=> 'test-oauth-token',getProjectTriggers:()=>triggers.slice(),deleteTrigger(t){deleted.push(t.getUniqueId());triggers.splice(triggers.indexOf(t),1);},newTrigger(handler){return {timeBased(){return this;},everyMinutes(){return this;},create(){if(state.denyTriggers)throw Error('trigger quota');const id='trigger-'+nextId++,t={getUniqueId:()=>id,getHandlerFunction:()=>handler};triggers.push(t);return t;}};}}});
   vm.runInContext(code,ctx);function config(values){for(const [key,value] of Object.entries(values))vm.runInContext('POS_SCAN_OPTIONS['+JSON.stringify(key)+']='+JSON.stringify(value),ctx);}
@@ -71,4 +77,13 @@ check(()=>{const x=harness({noMatches:true});x.ctx.startPosSheetScan(ROOT);asser
 check(()=>{const x=harness({manyTabs:true});x.ctx.startPosSheetScan(ROOT);const sheet=x.book().tab('POS 조회 결과');assert.equal(sheet.getLastRow()-1,1008);assert.ok(sheet.getMaxRows()>=1009);assert.equal(x.book().tab('조회 현황').data[5][1],1008);});
 check(()=>{const x=harness({transient:100});x.ctx.startPosSheetScan(ROOT);assert.equal(x.book().tab('조회 현황').data[7][1],2);assert.equal(x.book().tab('POS 조회 결과').getLastRow()-1,3);assert.equal(x.calls.filter(c=>c.url.includes('/'+A+'?')).length,4);});
 check(()=>{const x=harness();x.ctx.startPosSheetScan('https://drive.google.com/drive/folders/'+ROOT+'?resourcekey=resource_key');assert.equal(x.calls[0].opts.headers['X-Goog-Drive-Resource-Keys'],ROOT+'/resource_key');});
+
+check(()=>{const x=harness({deepChain:true});x.ctx.startPosSheetScan(ROOT);assert.equal(x.job().status,'COMPLETE');assert.equal(x.book().tab('POS 조회 결과').getLastRow()-1,7);const folders=x.book().tab('폴더별 탐색').data.slice(1);assert.equal(folders.filter(r=>r[0].startsWith('Deep')).length,10);assert.ok(folders.every(r=>r.length===7));assert.ok(x.calls.filter(c=>new URL(c.url).pathname==='/drive/v3/files').every(c=>!new URL(c.url).searchParams.get('q').includes('mimeType')));});
+check(()=>{const x=harness();x.ctx.startPosSheetScan(ROOT);const audit=x.book().tab('탐색 내역').data;assert.ok(audit.some(r=>r[4]==='제외: Excel 파일'));assert.equal(x.book().tab('조회 현황').data[19][1],1);assert.equal(x.book().tab('조회 현황').data[16][1],3);assert.equal(x.book().tab('조회 현황').data[15][1],'https://drive.google.com/drive/folders/'+ROOT);});
+check(()=>{const x=harness();x.ctx.startPosSheetScan(ROOT);const before=x.book().tab('POS 조회 결과').getLastRow(),audit=x.book().tab('탐색 내역').getLastRow();x.ctx.recheckPosSheetFolders();assert.equal(x.book().tab('POS 조회 결과').getLastRow(),before);assert.equal(x.book().tab('탐색 내역').getLastRow(),audit);assert.equal(x.job().status,'COMPLETE');});
+check(()=>{const x=harness({emptyFirstPage:true});x.ctx.startPosSheetScan(ROOT);assert.equal(x.book().tab('조회 현황').data[2][1],2);assert.ok(x.calls.some(c=>new URL(c.url).searchParams.get('pageToken')==='NEXT'));});
+check(()=>{const x=harness({malformedFolder:true});x.ctx.startPosSheetScan(ROOT);assert.equal(x.book().tab('조회 현황').data[8][1],1);assert.ok(x.book().tab('조회 실패').data.some(r=>String(r[4]).includes('JSON')));assert.ok(x.book().tab('조회 현황').data[0][1].includes('실패'));});
+check(()=>{const x=harness();x.ctx.startPosSheetScan(ROOT);const j=x.job();j.status='RUNNING';j.cursor=999;x.book().tab('탐색 상태').data.find(r=>r[1]===A)[4]='TODO';x.properties.set('POS_SHEET_FINDER_V1',JSON.stringify(j));x.ctx.resumePosSheetScan();assert.equal(x.job().status,'RUNNING');x.ctx.resumePosSheetScan();assert.equal(x.job().status,'COMPLETE');});
+
+check(()=>{const x=harness();x.ctx.startPosSheetScan(ROOT);const job=x.job(),oldIds=[job.auditId,job.foldersId];x.book().tabs=x.book().tabs.filter(t=>!oldIds.includes(t.id));delete job.auditId;delete job.foldersId;x.properties.set('POS_SHEET_FINDER_V1',JSON.stringify(job));x.ctx.recheckPosSheetFolders();assert.ok(x.book().tab('탐색 내역'));assert.ok(x.book().tab('폴더별 탐색'));assert.equal(x.book().tab('POS 조회 결과').getLastRow()-1,6);});
 console.log(JSON.stringify({passed,failed:0,scope:'Synthetic POS utility integration: nested/paged/shared folders, shortcuts/cycles, POS matching, counters, per-file failures, retries, persisted resume/dedup, cancellation, trigger ownership, output-only writes and grid growth; no live Drive access'}));

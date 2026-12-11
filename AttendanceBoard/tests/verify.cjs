@@ -8,7 +8,7 @@ function context({standalone=false,quickInstall=false,beforeSetup}={}){
     const sheets=new Map();
     const b={getId:()=>id,getUrl:()=>id,getSheets:()=>[...sheets.values()],setSpreadsheetTimeZone(){},setSpreadsheetLocale(){},getSheetByName:n=>sheets.get(n),insertSheet(name){
       const data=[],num=sheets.size;
-      const s={data,getName:()=>name,getParent:()=>b,getSheetId:()=>num,getLastRow:()=>data.length,getMaxRows:()=>10000,getMaxColumns:()=>26,setFrozenRows(){},
+      const s={data,getName:()=>name,getParent:()=>b,getSheetId:()=>num,getLastRow:()=>data.length,getLastColumn:()=>Math.max(0,...data.filter(Boolean).map(row=>row.length)),getMaxRows:()=>10000,getMaxColumns:()=>26,setFrozenRows(){},
         getRange(r,c=1,height=1,width=1){
           if(typeof r==='string')r=1;
           function read(i,j){

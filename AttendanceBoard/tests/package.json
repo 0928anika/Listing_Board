@@ -1,6 +1,6 @@
 {
   "name": "attendance-board-dev-tests",
   "private": true,
-  "scripts": {"test": "node verify.cjs && node listing.cjs && node concurrency.cjs && node dashboard.cjs && node browser.cjs"},
+  "scripts": {"test": "node verify.cjs && node listing.cjs && node concurrency.cjs && node dashboard.cjs && node browser.cjs && node reminder.cjs"},
   "devDependencies": {"jsdom": "30.0.1"}
 }

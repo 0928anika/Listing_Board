@@ -6,7 +6,7 @@ function setupAttendanceBoard() {
 const AB_ZONE='Asia/Seoul';
 const AB_EVENT_FIELDS=['Event ID','Member ID','Work Day','Kind','Received ms','Confirmed ms'];
 const AB_SCHEMAS={
-  MEMBERS:['Member ID','Slot','Name','Workspace Email','Listing Worker','Role','Active'],
+  MEMBERS:['Member ID','Slot','Name','Workspace Email','Listing Worker','Role','Active','Listing Audience'],
   SETTINGS:['Key','Value','Notes'],
   SCHEDULE:['Work Day','Member ID','Start HH:mm','End HH:mm','Break minutes','Approved overtime minutes','Leave / status','Leave days','Notes'],
   AUDIT_LOG:['Correction ID','Event ID','Member ID','Work Day','Kind','Previous ms','Corrected ms','Changed ms','Admin','Reason']
@@ -21,6 +21,10 @@ function table_(book,name,headers) {
     if(s.getMaxColumns()<headers.length) s.insertColumnsAfter(s.getMaxColumns(),headers.length-s.getMaxColumns());
     s.getRange(1,1,1,headers.length).setValues([headers]).setBackground('#173f46').setFontColor('white').setFontWeight('bold');
     s.setFrozenRows(1);
+  } else if(name==='MEMBERS' && s.getRange(1,1,1,7).getDisplayValues()[0].join('|')===headers.slice(0,7).join('|') &&
+      (s.getMaxColumns()<8||s.getRange(1,8).getDisplayValues()[0][0]!==headers[7])){
+    if(s.getMaxColumns()<8||s.getLastColumn()>=8)s.insertColumnsAfter(7,1);
+    s.getRange(1,8).setValues([[headers[7]]]);
   } else if(!(name==='SCHEDULE' && legacySchedule_(s)) && s.getRange(1,1,1,headers.length).getDisplayValues()[0].join('|')!==headers.join('|')) throw Error(name+' 열 순서를 확인하세요.');
   return s;
 }
@@ -115,7 +119,7 @@ function records_(book,name) {
 function enabled_(v){return String(v).trim().toUpperCase()==='TRUE';}
 function roster_(book,source) {
   const rows=(source||records_(book,'MEMBERS')).filter(r=>r.some(Boolean));
-  const members=rows.map(r=>({id:String(r[0]||'').trim(),slot:Number(r[1]),name:String(r[2]||'').trim(),email:String(r[3]||'').trim().toLowerCase(),worker:String(r[4]||'').trim(),role:String(r[5]||'').trim(),active:enabled_(r[6])}));
+  const members=rows.map(r=>({id:String(r[0]||'').trim(),slot:Number(r[1]),name:String(r[2]||'').trim(),email:String(r[3]||'').trim().toLowerCase(),worker:String(r[4]||'').trim(),role:String(r[5]||'').trim(),active:enabled_(r[6]),reminderTarget:String(r[7]||'').trim()==='WORKER'}));
   for(const key of ['id','slot','email','worker']) {
     const keys=members.map(m=>m[key]);
     if(keys.some(k=>!k)||new Set(keys).size!==keys.length) throw Error('MEMBERS의 '+key+' 중복 또는 누락을 확인하세요.');
@@ -130,7 +134,7 @@ function context_(admin) {
   const p=PropertiesService.getScriptProperties().getProperties(), id=p.AB_BOOK;
   if(!id) throw Error('관리자가 초기화를 먼저 실행해야 합니다.');
   if(!p.AB_DOMAIN||email.split('@')[1]!==p.AB_DOMAIN)throw Error('사내 계정으로 접속하세요.');
-  const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:['MEMBERS!A2:G','SETTINGS!A2:B'],valueRenderOption:'FORMATTED_VALUE'}).valueRanges;
+  const values=Sheets.Spreadsheets.Values.batchGet(id,{ranges:['MEMBERS!A2:H','SETTINGS!A2:B'],valueRenderOption:'FORMATTED_VALUE'}).valueRanges;
   const book=SpreadsheetApp.openById(id), roster=roster_(book,values[0].values||[]), member=roster.find(m=>m.email===email&&m.active);
   if(!member || (admin&&member.role!=='ADMIN')) throw Error('이 화면의 접근 권한이 없습니다.');
   return {book:book,roster:roster,member:member,settings:Object.fromEntries((values[1].values||[]).map(r=>[r[0],r[1]||''])),mode:p.AB_MODE,paused:p.AB_PAUSED==='1'};
@@ -164,6 +168,7 @@ function monthSheet_(book,day,create,slot) {
   return s;
 }
 function doGet(e) {
+  if(e?.parameter?.view==='listingProbe'||e?.parameter?.view==='listingClockIn')return listingReminderPage_(e.parameter);
   const view=e?.parameter?.view,page=view==='admin'?'Admin':view==='measure'?'Measure':'Worker';
   // Worker is a static shell. Its first RPC checks identity and returns only this member's record.
   if(page!=='Worker'){

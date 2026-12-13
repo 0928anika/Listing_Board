@@ -1,0 +1,193 @@
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const time = stampTime;
+const dateText = ms => ms ? new Date(ms + 32400000).toISOString().slice(0,16).replace('T',' ') : '—';
+const shortDay = day => new Intl.DateTimeFormat('ko-KR',{month:'long',day:'numeric',weekday:'short',timeZone:'Asia/Seoul'}).format(new Date(day+'T12:00:00+09:00'));
+const monthText = month => Number(month.slice(0,4))+'년 '+Number(month.slice(5))+'월';
+const localDay = () => window.attendancePreviewDay || new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date());
+let day = localDay(), current = null, selected = null, sequence = 0, serverToday = null;
+
+function attendanceFlags(r){
+  return [r.lateMin?'지각':'', r.missingIn?'출근 미기록':'', r.missingOut?'퇴근 미기록':'',
+    r.outStamp==='조기퇴근'?'조기퇴근':''].filter(Boolean);
+}
+function isCorrected(event){return !!(event?.history?.length||event?.manual);}
+function flags(r){
+  const labels=attendanceFlags(r);
+  if(r.invalidSchedule)labels.push('일정 확인 필요');
+  if(isCorrected(r.arrive))labels.push('출근 정정');
+  if(isCorrected(r.leave))labels.push('퇴근 정정');
+  return labels;
+}
+function issueBadge(label){
+  const tone=label.endsWith('정정')?'audit-mark':['지각','조기퇴근'].includes(label)?'late':'missing';
+  return '<span class="issue '+tone+'">'+esc(label)+'</span>';
+}
+function indexReport(report){
+  const days=new Map(), people=new Map();
+  for(let i=1;i<=report.days;i++)days.set(report.month+'-'+String(i).padStart(2,'0'),{rows:[],issues:[],late:0,early:0,missingIn:0,missingOut:0,corrected:0});
+  for(const member of report.members)people.set(member.id,{...member,lateRows:[],minutes:0});
+  for(const row of report.rows){
+    const d=days.get(row.day);
+    d.rows.push(row);
+    if(row.day>report.today)continue;
+    if(flags(row).length)d.issues.push(row);
+    if(row.missingIn)d.missingIn++;
+    if(row.missingOut)d.missingOut++;
+    if(isCorrected(row.arrive)||isCorrected(row.leave))d.corrected++;
+    if(row.outStamp==='조기퇴근')d.early++;
+    if(row.lateMin>0){
+      d.late++;
+      const person=people.get(row.member);
+      person.lateRows.push(row);
+      person.minutes+=row.lateMin;
+    }
+  }
+  return {month:report.month,today:report.today,revision:report.revision,days,people};
+}
+function memberButton(row){
+  return `<button class="link" data-member="${esc(row.member)}" data-day="${row.day}">${esc(current.people.get(row.member).name)}</button>`;
+}
+function table(headers,body){
+  return '<div class="tablebox"><table><thead><tr>'+headers.map(h=>'<th scope="col">'+h+'</th>').join('')+'</tr></thead><tbody>'+body+'</tbody></table></div>';
+}
+const empty = message => '<p class="empty">'+message+'</p>';
+
+function renderCalendar(){
+  const weekday=new Date(current.month+'-01T12:00Z').getUTCDay();
+  let cells=Array.from('일월화수목금토',name=>'<small>'+name+'</small>').join('')+'<span></span>'.repeat(weekday);
+  for(const [date,d] of current.days){
+    const missing=d.missingIn+d.missingOut;
+    const label=[shortDay(date),d.late?'지각 '+d.late+'명':'',d.early?'조기퇴근 '+d.early+'명':'',
+      d.missingIn?'출근 미기록 '+d.missingIn+'명':'',d.missingOut?'퇴근 미기록 '+d.missingOut+'명':'',
+      d.corrected?'기록 정정 '+d.corrected+'명':''].filter(Boolean).join(', ');
+    cells+=`<button data-date="${date}" aria-label="${label}" aria-pressed="${date===day}" ${date===current.today?'aria-current="date"':''}>
+      ${Number(date.slice(-2))}<span class="markers" aria-hidden="true">${d.late||d.early?'<i class="late-dot"></i>':''}${missing?'<i class="missing-dot"></i>':''}${d.corrected?'<i class="correction-triangle"></i>':''}</span></button>`;
+  }
+  $('calendar').innerHTML=cells;
+}
+function scheduleCell(r){
+  const type=r.absence;
+  const names={'단축근무':'단축 근무','주말·공휴일 지원 근무':'지원 근무','기타 근무시간 변경':'시간 변경'};
+  if(type&&!['정상근무','근무'].includes(type))return '<span class="plan-chip" title="'+esc(type)+'">'+esc(names[type]||type)+'</span>';
+  const label=!r.policyKnown||r.calendarPending||r.invalidSchedule?'일정 미확인':r.scheduled?'기본 일정':r.holiday?'공휴일':'휴무';
+  return '<span class="plan-default">'+label+'</span>';
+}
+function resultCell(r){
+  const labels=attendanceFlags(r);
+  if(labels.length)return labels.map(issueBadge).join(' ');
+  if(r.inStamp==='정상출근'&&r.outStamp==='정상퇴근')return '<span class="normal-result">정상</span>';
+  if(r.unplanned)return '예정 외 근무';
+  if(r.arrive&&r.leave)return '출퇴근 기록';
+  if(r.leave)return '퇴근 기록';
+  if(r.arrive)return r.day===current.today?'근무 중':'출근 기록';
+  return '—';
+}
+function sortTime(row,field){
+  if(field==='leave'&&row.missingOut&&!row.leave)return -Infinity;
+  return row[field]?.t??null;
+}
+function enableFullList(details,rows){
+  let field=null, direction=1;
+  const target=details.querySelector('.full-list');
+  function updateRows(){
+    const ordered=rows.slice().sort((a,b)=>{
+      if(field){
+        const x=sortTime(a,field),y=sortTime(b,field);
+        // Unscheduled, not yet due and other empty times stay below the sortable records.
+        if(x!==y)return x===null?1:y===null?-1:direction*(x<y?-1:1);
+      }
+      return current.people.get(a.member).name.localeCompare(current.people.get(b.member).name,'ko');
+    });
+    target.querySelector('tbody').innerHTML=ordered.map(r=>`<tr><th scope="row">${memberButton(r)}</th><td>${time(r.arrive?.t)}</td><td>${time(r.leave?.t)}</td><td>${scheduleCell(r)}</td><td>${resultCell(r)}</td></tr>`).join('');
+    for(const button of target.querySelectorAll('[data-sort]')){
+      const active=button.dataset.sort===field;
+      const header=button.closest('th');
+      if(active)header.setAttribute('aria-sort',direction===1?'ascending':'descending');
+      else header.removeAttribute('aria-sort');
+      button.querySelector('span').textContent=active?(direction===1?'↑':'↓'):'↕';
+      button.setAttribute('aria-label',button.dataset.label+(active&&direction===1?' 늦은 순 정렬':' 빠른 순 정렬'));
+    }
+  }
+  details.addEventListener('toggle',()=>{
+    if(!details.isConnected||!details.open||target.firstChild)return;
+    const sortHeader=(key,label)=>'<button class="sort-time" data-sort="'+key+'" data-label="'+label+'">'+label+' <span aria-hidden="true"></span></button>';
+    target.innerHTML=table(['팀원',sortHeader('arrive','출근'),sortHeader('leave','퇴근'),'근무 일정','근태 결과'],'');
+    updateRows();
+  });
+  target.addEventListener('click',event=>{
+    const button=event.target.closest('[data-sort]');
+    if(!button)return;
+    direction=button.dataset.sort===field?-direction:1;
+    field=button.dataset.sort;
+    updateRows();
+    target.querySelector('.tablebox').scrollTop=0;
+  });
+}
+function renderDay(){
+  const d=current.days.get(day);
+  $('selectedDay').textContent=shortDay(day);
+  const reviewing=day<=current.today;
+  const counts=[['지각',d.late],['출근 미기록',d.missingIn]];
+  if(d.early)counts.push(['조기퇴근',d.early]);
+  if(d.missingOut)counts.push(['퇴근 미기록',d.missingOut]);
+  let html=reviewing?'<p class="counts">'+counts.map(([label,n])=>'<span>'+label+' <b>'+n+'명</b></span>').join('')+'</p>':'';
+  if(d.issues.length){
+    const sorted=d.issues.slice().sort((a,b)=>b.lateMin-a.lateMin||current.people.get(a.member).name.localeCompare(current.people.get(b.member).name,'ko'));
+    html+=table(['팀원','확인 사항','출근 시각','지각시간','월 지각'],sorted.map(r=>`<tr><th scope="row">${memberButton(r)}</th><td>${flags(r).map(issueBadge).join(' ')}</td><td>${time(r.arrive?.t)}</td><td>${r.lateMin?r.lateMin+'분':'—'}</td><td>${current.people.get(r.member).lateRows.length}회</td></tr>`).join(''));
+  }else{
+    const message=!reviewing?'예정된 근무일입니다.':!d.rows.length?'등록된 팀원 기록이 없습니다.':
+      d.rows.every(r=>!r.policyKnown)?'당시 일정이 보존되지 않아 출퇴근 시각만 확인할 수 있습니다.':
+      '확인할 특이사항이 없습니다.';
+    html+=empty(message);
+  }
+  if(reviewing&&d.rows.some(r=>r.calendarPending))html+='<p class="muted-note">공휴일 달력 미등록으로 일부 일정의 판정을 보류했습니다.</p>';
+  if(d.rows.length)html+=`<details id="fullDay"><summary>전체 기록 보기 <small>${d.rows.length}명</small></summary><div class="full-list"></div></details>`;
+  $('daily').innerHTML=html;
+  const list=$('fullDay');
+  if(list)enableFullList(list,d.rows);
+}
+function renderMonthly(){
+  const people=[...current.people.values()].filter(p=>p.lateRows.length).sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  $('monthLabel').textContent=Number(current.month.slice(5))+'월';
+  if(!people.length){$('monthly').innerHTML=empty('이 달에 집계된 지각 기록이 없습니다.');return;}
+  $('monthly').innerHTML=table(['팀원','지각 횟수','누적 지각시간'],people.map(p=>`<tr><th scope="row"><button class="link" data-person="${esc(p.id)}" aria-haspopup="dialog">${esc(p.name)}</button></th><td>${p.lateRows.length}회</td><td>${p.minutes}분</td></tr>`).join(''));
+}
+function showLateDates(id){
+  const p=current.people.get(id);
+  if(!p)return;
+  selected=null;
+  $('panelDay').textContent=monthText(current.month)+' · 지각 기록';
+  $('panelTitle').textContent=p.name;
+  $('feedback').textContent='';
+  $('panel').innerHTML=table(['날짜','예정 출근','실제 출근','지각시간'],p.lateRows.slice().sort((a,b)=>b.day.localeCompare(a.day)).map(r=>`<tr><th scope="row"><button class="link" data-member="${esc(id)}" data-day="${r.day}">${shortDay(r.day)}</button></th><td>${time(r.scheduleStart)}</td><td>${time(r.arrive.t)}</td><td>${r.lateMin}분</td></tr>`).join(''));
+  $('drawer').showModal();
+}
+async function load(refresh=false,selectToday=false){
+  const token=++sequence, month=day.slice(0,7);
+  $('monthTitle').textContent=monthText(month);
+  if(!refresh&&current?.month===month){
+    renderCalendar();renderDay();return;
+  }
+  current=null;
+  for(const id of ['calendar','daily','monthly','selectedDay','monthLabel'])$(id).replaceChildren();
+  $('status').textContent='근태 기록을 불러오는 중…';
+  try{
+    const report=await rpc('monthlyReport',month);
+    if(token!==sequence)return;
+    const first=!serverToday;
+    serverToday=report.today;
+    if((selectToday||(first&&!window.attendancePreviewDay&&day===localDay()))&&day!==report.today){
+      day=report.today;
+      if(day.slice(0,7)!==month){await load();return;}
+    }
+    current=indexReport(report);
+    $('status').textContent='';
+    renderCalendar();renderDay();renderMonthly();
+  }catch(err){
+    if(token===sequence)$('status').textContent='조회 실패 · '+(err.message||'새로고침해 주세요.');
+  }
+}
+</script>

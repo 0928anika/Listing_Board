@@ -10,8 +10,8 @@ function baseClose_(day,settings){
 }
 function closeSchedules_(book,day){
   const legacy=legacySchedule_(book.getSheetByName('SCHEDULE')),byMember=new Map();
-  for(const raw of dateRecords_(book,'SCHEDULE',1,day,legacy?'J':'I')){
-    const r=legacy?raw.slice(0,7).concat(raw.slice(8)):raw;
+  for(const raw of dateRecords_(book,'SCHEDULE',1,day,legacy?'H':'G')){
+    const r=scheduleValues_(raw,legacy);
     byMember.set(r[1],byMember.has(r[1])?false:r);
   }
   return byMember;
@@ -19,9 +19,9 @@ function closeSchedules_(book,day){
 function closeDue_(m,day,s,settings){
   const base=baseClose_(day,settings);
   if(s===false)return Infinity;
-  const night=['야간근무','승인 야간근무'].includes(String(s?.[6]||'').trim());
+  const night=['야간근무','승인 야간근무'].includes(String(s?.[4]||'').trim());
   if(night&&(minutes_(s[2])===null||minutes_(s[3])===null))return Infinity;
-  const extra=s?.[5]?integerInRange_(s[5],0,1440):0;
+  const extra=integerInRange_(m.archivedExtension||0,0,1440);
   const grace=integerInRange_(settings.NIGHT_CLOSE_GRACE_MIN??'30',0,1440);
   if(extra===null||grace===null)return Infinity;
   if(!s&&!settings.DEFAULT_DAYS)return base;
@@ -31,12 +31,17 @@ function closeDue_(m,day,s,settings){
   return end>base||night?Math.max(base,end+grace*60000):base;
 }
 function memberCloseDue_(ctx,day){
+  if(day<today_(Date.now(),ctx.settings)){
+    const prior=readDayPolicies_(ctx.book,day.slice(0,7),day).get(day);
+    const m=prior?.members.get(ctx.member.id);
+    if(m)return closeDue_(m,day,m.schedule,m.settings||prior.settings);
+  }
   return closeDue_(ctx.member,day,closeSchedules_(ctx.book,day).get(ctx.member.id),ctx.settings);
 }
 function workerDay_(ctx,now){
-  const day=today_(now,ctx.settings),state=eventsAt_(ctx,day,false),boundary=dayEnd_(day,ctx.settings);
+  const day=today_(now,ctx.settings),state=eventsAt_(ctx,day),boundary=dayEnd_(day,ctx.settings);
   if(!state.IN&&!state.OUT){
-    const prev=shiftDay_(day,-1),prior=eventsAt_(ctx,prev,false);
+    const prev=shiftDay_(day,-1),prior=eventsAt_(ctx,prev);
     if(prior.IN&&!prior.OUT&&!prior.closed){
       const due=memberCloseDue_(ctx,prev);
       if(Number.isFinite(due)&&now<due)return {day:prev,state:prior,until:due,closed:false};
@@ -53,38 +58,27 @@ function workerDay_(ctx,now){
   }
   return {day:day,state:state,until:until,closed:closed};
 }
-function ensureCloseColumns_(s,stride){
-  const col=stride*2+1;
-  if(s.getMaxColumns()<col+2)s.insertColumnsAfter(s.getMaxColumns(),col+2-s.getMaxColumns());
-  const header=s.getRange(1,col,1,3).getDisplayValues()[0];
-  if(header.every((v,i)=>v===AB_CLOSE_FIELDS[i]))return;
-  if(header.some((v,i)=>v&&v!==AB_CLOSE_FIELDS[i]))throw Error('마감 메타데이터 열을 확인하세요.');
-  s.getRange(1,col,1,3).setValues([AB_CLOSE_FIELDS]);
-}
 // Read this workday only; re-read candidates after acquiring the normal punch lock.
 function closeWorkDay_(book,members,settings,day,now){
-  if(now<baseClose_(day,settings))return false;
-  const sheet=monthSheet_(book,day,false,1);
-  if(!sheet||sheet.getLastRow()<2)return true;
-  const stride=eventStride_(sheet),limit=sheet.getLastRow();
-  const targets=members.filter(m=>rowNum_(m,day)<=limit);
-  const ranges=targets.map(m=>{const n=rowNum_(m,day);return sheet.getName()+'!A'+n+':A'+n;});
-  const ins=readRanges_(book,ranges,'UNFORMATTED_VALUE');
-  const outCol=stride===6?'G':'M';
-  const withIn=targets.filter((m,i)=>ins[i][0]?.[0]);
-  const outs=readRanges_(book,withIn.map(m=>{const n=rowNum_(m,day);return sheet.getName()+'!'+outCol+n+':'+outCol+n;}),'UNFORMATTED_VALUE');
-  const open=withIn.filter((m,i)=>!outs[i][0]?.[0]);
-  if(!open.length)return true;
-  ensureCloseColumns_(sheet,stride);
-  const closeCol=stride===6?'N':'Z';
-  const marked=readRanges_(book,open.map(m=>{const n=rowNum_(m,day);return sheet.getName()+'!'+closeCol+n+':'+closeCol+n;}),'UNFORMATTED_VALUE');
-  const candidates=open.filter((m,i)=>!marked[i][0]?.[0]);
+  const past=day<today_(now,settings)?readDayPolicies_(book,day.slice(0,7),day).get(day):null;
+  if(past){
+    const historical=new Map(members.map(m=>[m.id,m]));
+    for(const m of past.members.values())historical.set(m.id,m);
+    members=[...historical.values()];
+  }
+  if(now<baseClose_(day,(!past?.partial&&past?.settings)||settings))return false;
+  const sheet=book.getSheetByName('EVENTS'),entries=eventRecords_(sheet,day);
+  const candidates=members.filter(m=>{
+    const row=entries.get(day+'/'+m.id)?.row;
+    return row&&row[0]&&!row[6]&&!row[13];
+  });
   if(!candidates.length)return true;
-  const schedules=closeSchedules_(book,day);
+  const schedules=candidates.some(m=>!past?.members.has(m.id))?closeSchedules_(book,day):null;
   let complete=true;
   const ready=[];
   for(const m of candidates){
-    const due=closeDue_(m,day,schedules.get(m.id),settings);
+    const frozen=past?.members.get(m.id);
+    const due=frozen?closeDue_(frozen,day,frozen.schedule,frozen.settings||past.settings):closeDue_(m,day,schedules.get(m.id),settings);
     if(!Number.isFinite(due))continue; // ambiguous or open-ended approval requires an administrator
     if(now<due){complete=false;continue;}
     ready.push({m:m,due:due});
@@ -94,8 +88,8 @@ function closeWorkDay_(book,members,settings,day,now){
     const batch=ready.slice(i,i+8);
     withWrite_(function(){
       const ranges=batch.flatMap(({m})=>{
-        const n=rowNum_(m,day),prefix=sheet.getName()+'!';
-        return [prefix+'A'+n+':F'+n,prefix+outCol+n+':'+outCol+n,prefix+closeCol+n+':'+closeCol+n];
+        const n=entries.get(day+'/'+m.id).pos,prefix=sheet.getName()+'!';
+        return [prefix+'A'+n+':F'+n,prefix+'G'+n+':G'+n,prefix+'N'+n+':N'+n];
       });
       const current=readRanges_(book,ranges,'UNFORMATTED_VALUE'),changes=[];
       const processed=Date.now();
@@ -103,8 +97,8 @@ function closeWorkDay_(book,members,settings,day,now){
         const [arrive,out,marked]=current.slice(j*3,j*3+3);
         if(out[0]?.[0]||marked[0]?.[0])return;
         try{
-          if(parseEvent_(arrive[0]||[],m,day,'IN'))changes.push(rowUpdate_(sheet,rowNum_(m,day),stride*2+1,[due,processed]));
-        }catch(err){console.warn('마감 대조 필요 '+sheet.getName()+' 행 '+rowNum_(m,day));}
+          if(parseEvent_(arrive[0]||[],m,day,'IN'))changes.push(rowUpdate_(sheet,entries.get(day+'/'+m.id).pos,13,[due,processed]));
+        }catch(err){console.warn('마감 대조 필요 '+sheet.getName()+' 행 '+entries.get(day+'/'+m.id).pos);}
       });
       if(changes.length)Sheets.Spreadsheets.batchUpdate({requests:changes},book.getId());
     });

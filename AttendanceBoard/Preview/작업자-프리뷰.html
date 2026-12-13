@@ -1,0 +1,662 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+:root{color-scheme:light;font:15px/1.5 system-ui,"Malgun Gothic",sans-serif;color:#242e42;background:#f3f5fa}
+*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button{cursor:pointer}
+button:focus-visible,a:focus-visible{outline:3px solid #4e72ce;outline-offset:3px}button:disabled{cursor:default;opacity:.55}
+.sheet{background:#fff;border:1px solid #d7deea;border-radius:8px}.muted,small{color:#58657a}
+.brand{font-weight:750;color:#25344e}.error{color:#ac353d}.mono,time{font-variant-numeric:tabular-nums}
+button.primary{background:#344e89;color:white;border:0;border-radius:5px;font-weight:700;padding:12px 18px}
+</style>
+<script>
+function rpc(name,...args){return new Promise((ok,fail)=>{google.script.run.withSuccessHandler(ok).withFailureHandler(fail)[name](...args);});}
+const attendanceTimeFormat=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function stampTime(ms){return ms?attendanceTimeFormat.format(ms):'—';}
+function durationLabel(min){if(min===null||min===undefined)return '미확정';return Math.floor(min/60)+'시간 '+Math.floor(min%60)+'분';}
+</script>
+
+<style>
+:root {
+  --ink:#192e2a; --muted:#52655e; --green:#14594b; --forest:#12483f; --paper:#f7f7f2;
+  --line:#d8dfd7; --wash:#eef3ed; --amber:#9b5424; --focus:#167663;
+  color:var(--ink);background:var(--paper);
+  font-family:"Segoe UI Variable Text","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+}
+body{margin:0;min-height:100vh;word-break:keep-all;overflow-wrap:break-word}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+button{touch-action:manipulation}
+.appbar{background:#fff;border-bottom:1px solid var(--line)}
+.bar-inner,main{width:min(calc(100% - 48px),872px);margin-inline:auto}
+.bar-inner{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:66px}
+.wordmark,.schedule-link,.section-title,.notice-heading{display:flex;align-items:center}
+.wordmark{gap:10px;font-size:19px;font-weight:700;letter-spacing:-.055em}
+.brand-mark{width:30px;height:32px;border-radius:8px;background:var(--forest);display:grid;place-items:center}
+.brand-mark i{position:relative;width:17px;height:17px;border:1.6px solid #eff8eb;border-radius:50%}
+.brand-mark i::before{content:"";position:absolute;top:3px;left:7px;width:4px;height:5px;border-bottom:2px solid #ffc381;border-left:2px solid #ffc381}
+.schedule-link{gap:8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);min-height:38px;padding:6px 13px;font-size:14px;font-weight:650}
+.schedule-link:hover:enabled{background:var(--wash);border-color:#9eb5a9}
+.calendar-icon{display:inline-block;position:relative;width:15px;height:14px;border:1.5px solid currentColor;border-radius:3px}
+.calendar-icon::before{content:"";position:absolute;left:-1px;right:-1px;top:3px;border-top:1px solid currentColor}
+.calendar-icon::after{content:"";position:absolute;top:-3px;left:3px;width:5px;height:4px;border-inline:1.5px solid currentColor}
+main{margin-block:clamp(22px,4.5vh,48px) 48px}
+.section-title{margin:0 0 16px;font-size:clamp(24px,3vw,31px);letter-spacing:-.065em;line-height:1.28}
+.punch-card{display:grid;grid-template-columns:minmax(0,.86fr) minmax(0,1.14fr);border-radius:18px;overflow:hidden;background:#fff;border:1px solid var(--line);box-shadow:0 3px 12px #163a2b0a}
+.clock-face{background:var(--forest);color:#fff;padding:20px 30px;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:10px}
+.clock-head{display:flex;align-items:center;gap:8px;font-size:14px;color:#e8f2eb;font-weight:570}
+.clock-head::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:#f6b979}
+.dial{margin:0;display:flex;align-items:baseline;white-space:nowrap;font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;line-height:1.05}
+#clockHM{font-size:clamp(48px,5.6vw,76px);font-weight:520;letter-spacing:-.065em}
+#clockSec{margin-left:3px;font-size:clamp(21px,2.2vw,31px);font-weight:480;letter-spacing:-.04em;color:#b9ddcc}
+.ruler{position:relative;height:11px;background:repeating-linear-gradient(to right,#adcbbc77 0 1px,transparent 1px calc(100% / 60)) left bottom/100% 5px no-repeat,repeating-linear-gradient(to right,#b6daca 0 1px,transparent 1px calc(100% / 12)) left bottom/100% 9px no-repeat}
+.ruler::after{content:"";position:absolute;bottom:0;left:var(--progress,0%);width:3px;height:11px;border-radius:1px;background:#ffc185}
+.record-body{min-width:0;padding:16px 28px 20px;display:flex;flex-direction:column;justify-content:center}
+#state{align-self:flex-end;flex:none;display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:4px 9px;color:#485c52;background:#eff2ee;font-size:12px;font-weight:650}
+#state::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+[data-phase="working"] #state{background:#dcf1e4;color:#166347}
+[data-phase="done"] #state{background:#e7eef6;color:#385a78}
+[data-phase="closed"] #state,[data-phase="error"] #state{background:#fff0df;color:#85491c}
+.times{display:grid;grid-template-columns:1fr 1fr 1.35fr;margin:6px 0 14px;padding:0}
+.times div{min-width:0;padding-inline:12px;border-left:1px solid var(--line)}
+.times div:first-child{padding-left:0;border:0}.times div:last-child{padding-right:0}
+.times dt{font-size:12px;font-weight:550;color:var(--muted)}.times dd{margin:3px 0 0;font-size:17px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.4}
+button.primary{position:relative;width:100%;display:flex;align-items:center;justify-content:center;min-height:48px;border:0;border-radius:9px;background:var(--green);color:white;font-size:16px;font-weight:680;letter-spacing:-.025em;padding:10px 42px}
+button.primary:not(:disabled)::after{content:"";position:absolute;right:20px;width:7px;height:7px;border-top:2px solid currentColor;border-right:2px solid currentColor;transform:rotate(45deg)}
+button.primary:hover:enabled{background:#0c493d}button.primary:active:enabled{background:#083c31}
+button.primary:disabled{color:#57675e;background:#e9eee8;opacity:1}
+button.primary[aria-busy=true]::before{content:"";width:13px;height:13px;margin-right:8px;border:2px solid #aec2b4;border-top-color:var(--green);border-radius:50%;animation:turn .9s linear infinite}
+@keyframes turn{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){button.primary[aria-busy=true]::before{animation:none}}
+.feedback{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#msg,#quickError{font-size:13px;color:#40574b;line-height:1.5}
+#msg{margin:0}#msg:not(:empty){margin:0 0 10px}#msg a,#retryState{color:var(--green);text-underline-offset:3px}
+#retryState{border:0;background:transparent;text-decoration:underline;padding:4px 0;margin-bottom:6px;font-size:13px}
+#quickError{display:block;margin:0}#quickError:not(:empty){margin-top:12px}
+@media(max-width:620px){
+  .bar-inner,main{width:min(calc(100% - 32px),480px)}.bar-inner{min-height:57px}
+  .wordmark{font-size:17px}.brand-mark{width:27px;height:29px}.schedule-link{min-height:40px}
+  main{margin-block:21px 32px}.section-title{margin-bottom:12px}
+  .punch-card{grid-template-columns:minmax(0,1fr);border-radius:14px}
+  .clock-face{gap:7px;padding:15px 21px}#clockHM{font-size:54px}#clockSec{font-size:24px}
+  .clock-head{font-size:13px}.ruler{height:9px}
+  .record-body{padding:12px 19px 16px}
+  .times{margin:4px 0 12px}.times dd{font-size:16px}
+}
+</style><title>Attendance Board · 작업자 프리뷰</title><script>function numberOrNull_(v) {
+  if(v===undefined||String(v).trim()==='')return null;
+  const n=Number(v);return Number.isFinite(n)&&n>=0?n:null;
+}
+function minutes_(hh) {
+  if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(hh||''))return null;
+  return Number(hh.slice(0,2))*60+Number(hh.slice(3));
+}
+function dayEnd_(day,settings) { return Date.parse(day+'T00:00:00+09:00')+(24+Number(settings.DAY_CUTOFF_HOUR))*3600000; }
+function reportDay_(m,day,arrive,leave,s,settings,now) {
+  const weekday=(new Date(day+'T12:00:00Z').getUTCDay()||7);
+  const weekdayOn=String(settings.DEFAULT_DAYS||'').split(',').map(x=>x.trim()).includes(String(weekday));
+  const calendar=settings['HOLIDAYS_'+day.slice(0,4)],holiday=String(calendar||'').split(/[\s,]+/).includes(day.slice(5));
+  const explicit=!!s&&s[4]!=='기본 일정',calendarPending=!explicit&&weekdayOn&&settings.HOLIDAY_CALENDAR==='KR'&&!calendar;
+  const normal=m.active&&weekdayOn&&!holiday&&!calendarPending;
+  const absence=s?.[4]==='기본 일정'?'':String(s?.[4]||'').trim(),off=['휴무','휴가','연차','근무 대상 아님'].includes(absence);
+  const invalid=s===false||(absence==='반차'&&(minutes_(s[2])===null||minutes_(s[3])===null));
+  const scheduled=m.active&&!off&&!invalid&&(explicit||normal);
+  const start=minutes_(s&&s[2]||settings.DEFAULT_START),end=minutes_(s&&s[3]||settings.DEFAULT_END);
+  const midnight=Date.parse(day+'T00:00:00+09:00');
+  const from=start===null?null:midnight+start*60000+(start<Number(settings.DAY_CUTOFF_HOUR)*60?86400000:0);
+  const to=from===null||end===null?null:from+((end-start+1440)%1440)*60000;
+  const archivedExtension=numberOrNull_(m.archivedExtension)||0;
+  const grace=numberOrNull_(settings.MISSING_GRACE_MIN)??0;
+  let inStamp=arrive?'출근':'—',outStamp=leave?'퇴근':arrive?'근무 중':'—';
+  const delta=(a,b)=>(a-b)/60000;
+  const late=numberOrNull_(settings.LATE_GRACE_MIN),short=numberOrNull_(settings.EARLY_OUT_MIN);
+  if(scheduled&&from!==null&&arrive){
+    if(late!==null&&delta(arrive.t,from)>late)inStamp='지각';
+    else if(late!==null||arrive.t<=from)inStamp='정상출근';
+  }
+  if(scheduled&&to!==null&&leave){
+    if(short!==null&&delta(to,leave.t)>short)outStamp='조기퇴근';
+    else if(short!==null||leave.t>=to)outStamp='정상퇴근';
+  }
+  const missingIn=scheduled&&!arrive&&from!==null&&grace!==null&&now>from+grace*60000;
+  const missingOut=scheduled&&!!arrive&&!leave&&to!==null&&now>to+(archivedExtension+grace)*60000;
+  if(missingIn)inStamp='출근 미기록';if(missingOut)outStamp='퇴근 미기록';
+  const elapsed=arrive?Math.max(0,Math.floor(delta(leave?leave.t:Math.min(now,dayEnd_(day,settings)),arrive.t))):null;
+  const unplanned=!!arrive&&!scheduled&&!invalid&&!calendarPending&&(settings.DEFAULT_DAYS!==undefined||off||holiday);
+  const notes=[absence,s&&s[6],holiday?'공휴일':'',calendarPending?'공휴일 달력 미등록':'',unplanned?'예정 외 근무':'',invalid?'일정 확인 필요':'',arrive?.reason||leave?.reason?'관리자 정정':'',missingIn||missingOut?'기록 확인 필요':''].filter(Boolean);
+  // Compare exact timestamps to the grace period. Once late, show the full delay rounded up to a minute.
+  const lateMin=inStamp==='지각'?Math.ceil(delta(arrive.t,from)):0;
+  return {member:m.id,day:day,scheduled:scheduled,scheduleStart:scheduled?from:null,scheduleEnd:scheduled?to:null,absence:absence,leaveDays:numberOrNull_(s?s[5]:''),
+    arrive,leave,inStamp,outStamp,elapsed,lateMin,missingIn,missingOut,unplanned,holiday,calendarPending,
+    lateAssessable:scheduled&&from!==null&&late!==null,invalidSchedule:invalid,
+    missing:Number(missingIn)+Number(missingOut),notes:notes.join(' · ')};
+}
+const previewHolidayLists={"HOLIDAYS_2026":"01-01,02-16,02-17,02-18,03-01,03-02,05-01,05-05,05-24,05-25,06-03,06-06,07-17,08-15,08-17,09-24,09-25,09-26,10-03,10-05,10-09,12-25","HOLIDAYS_2027":"01-01,02-06,02-07,02-08,02-09,03-01,05-01,05-03,05-05,05-13,06-06,07-17,07-19,08-15,08-16,09-14,09-15,09-16,10-03,10-04,10-09,10-11,12-25,12-27"};
+function personalNotice_(row,owner,mutedMask){
+  const reasons=[row.late?'지각':'',row.missing?'출근 미기록':'',row.early?'조기퇴근':'',row.missingOut?'퇴근 미기록':'',row.unplanned?'예정 외 근무':''];
+  const mask=reasons.reduce((n,label,i)=>label?n|(1<<i):n,0)&~mutedMask;
+  return mask?{day:row.day,row,owner,tags:reasons.filter((_,i)=>mask&(1<<i)),key:row.day+'/'+mask}:null;
+}
+const previewDay='2026-12-14',previewBegin=Date.now(),previewNow=()=>Date.parse(previewDay+'T14:28:00+09:00')+Date.now()-previewBegin;
+const previewPunches={IN:null,OUT:null},previewPlans=new Map([
+  ['2026-12-08',{type:'연차',start:'',end:''}],['2026-12-17',{type:'반차',start:'13:30',end:'18:00'}],
+  ['2026-12-21',{type:'단축근무',start:'09:30',end:'16:00'}]
+]),previewMuted=new Map();
+const previewRules={DEFAULT_DAYS:'1,2,3,4,5',DEFAULT_START:'09:30',DEFAULT_END:'18:30',LATE_GRACE_MIN:'0',EARLY_OUT_MIN:'0',MISSING_GRACE_MIN:'0',DAY_CUTOFF_HOUR:'0',HOLIDAY_CALENDAR:'KR',
+  ...previewHolidayLists};
+function previewPersonalMonth(month){
+  const days=new Date(Date.UTC(+month.slice(0,4),+month.slice(5),0)).getUTCDate(),rows=[];
+  for(let i=1;i<=days;i++){
+    const day=month+'-'+String(i).padStart(2,'0'),midnight=Date.parse(day+'T00:00:00+09:00');
+    const plan=previewPlans.get(day)||null,member={id:'W1',active:true};
+    const s=plan?[day,'W1',plan.start,plan.end,plan.type,plan.type==='반차'?'0.5':plan.type==='연차'?'1':'','']:null;
+    const usual=reportDay_(member,day,null,null,null,previewRules,previewNow());
+    let ci=null,co=null;
+    if(day===previewDay){ci=previewPunches.IN?.received;co=previewPunches.OUT?.received;}
+    else if(day<previewDay&&usual.scheduled&&day!=='2026-12-08'&&day!=='2026-12-09'){ci=day==='2026-12-11'?midnight+(14*60+28)*60000:usual.scheduleStart;co=usual.scheduleEnd-(day==='2026-12-10'?45*60000:0);}
+    const r=reportDay_(member,day,ci?{t:ci}:null,co?{t:co}:null,s,previewRules,previewNow());
+    rows.push({day,plan,start:r.scheduleStart,end:r.scheduleEnd,clockIn:ci,clockOut:co,punchedIn:ci,punchedOut:co,scheduled:r.scheduled,late:r.lateMin,early:r.outStamp==='조기퇴근',missing:r.missingIn,unplanned:r.unplanned,closed:false,holiday:r.holiday,calendarPending:r.calendarPending,known:true,inStamp:r.inStamp,outStamp:r.outStamp,missingOut:r.missingOut});
+  }
+  return {rows,month,owner:'W1',today:previewDay};
+}
+function previewScheduleRPC(name,args){
+  if(name==='workerState')return {name:'김서연',day:previewDay,now:previewNow(),until:Date.parse(previewDay+'T00:00:00+09:00')+86400000,owner:'W1',canSchedule:true,...previewPunches};
+  if(name==='savePunch'){const p=args[0];previewPunches[p.kind]??={...p,received:previewNow()};return {ok:true,event:previewPunches[p.kind],own:previewPunches[p.kind].id===p.id};}
+  if(name==='punchStatus'){const e=previewPunches[args[1]];return {ok:!!e,event:e,own:e?.id===args[2]};}
+  if(name==='myScheduleMonth')return previewPersonalMonth(args[0]);
+  if(name==='saveMySchedule'||name==='saveMySchedules'){
+    const {day,type,start,end,dates=[{day}]}=args[0];
+    const timed=['반차','단축근무','주말·공휴일 지원 근무','기타 근무시간 변경'].includes(type);
+    if(timed&&(!start||!end||start===end))throw Error('예정 출근·퇴근 시각을 확인하세요.');
+    let changed=0;
+    for(const item of dates){
+      const plan=type?{type,start:timed?start:'',end:timed?end:''}:null;
+      if(JSON.stringify(previewPlans.get(item.day)||null)===JSON.stringify(plan))continue;
+      changed++;
+      if(plan)previewPlans.set(item.day,plan);else previewPlans.delete(item.day);
+    }
+    return name==='saveMySchedules'?{changed,selected:dates.length}:true;
+  }
+  if(name==='myScheduleNotices')return previewPersonalMonth('2026-12').rows
+    .filter(row=>row.day<=previewDay).map(row=>personalNotice_(row,'W1',previewMuted.get(row.day)||0)).filter(Boolean).reverse();
+  if(name==='dismissMyScheduleNotices'){
+    for(const key of args[0]){const [day,mask]=key.split('/');previewMuted.set(day,(previewMuted.get(day)||0)|Number(mask));}
+    return true;
+  }
+  return true;
+}
+window.google={script:{run:{withSuccessHandler(ok){return {withFailureHandler(fail){return new Proxy({},{get:(_,name)=>(...args)=>setTimeout(()=>{try{ok(previewScheduleRPC(name,args));}catch(err){fail(err);}},35)});}};}}}};
+</script></head><body>
+<header class="appbar"><div class="bar-inner">
+  <div class="wordmark" lang="en"><span class="brand-mark" aria-hidden="true"><i></i></span>Attendance Board</div>
+  <button type="button" class="schedule-link" id="openSchedule" disabled><span class="calendar-icon" aria-hidden="true"></span>내 일정</button>
+</div></header>
+<main>
+<h1 class="section-title" id="name">안녕하세요</h1>
+<article class="punch-card" id="punchCard" aria-label="출퇴근 기록">
+  <div class="clock-face">
+    <div class="clock-head" id="day">근무일 확인 중</div>
+    <time class="dial" id="clock" aria-label="현재 시각"><span id="clockHM">--:--</span><span id="clockSec">:--</span></time>
+    <div class="ruler" id="ruler" aria-hidden="true"></div>
+  </div>
+  <div class="record-body">
+    <span id="state">확인 중</span>
+    <dl class="times"><div><dt>출근</dt><dd id="in">—</dd></div><div><dt>퇴근</dt><dd id="out">—</dd></div><div><dt>경과시간</dt><dd id="elapsed">—</dd></div></dl>
+    <div class="feedback"><p id="msg" role="status"></p><button type="button" id="retryState" hidden>다시 확인</button></div>
+    <button class="primary" id="punch" aria-busy="true" disabled>불러오는 중</button>
+  </div>
+</article>
+<section id="noticeBox" hidden aria-labelledby="noticeHeading">
+  <div class="notice-heading"><h2 id="noticeHeading">확인할 근무 일정</h2><span id="noticeCount"></span></div>
+  <p class="notice-intro">예정 시간과 기록이 다른 날입니다. 별도 일정이 있었다면 수정해 주세요.</p>
+  <div id="noticeList"></div>
+  <template id="noticeTemplate"><section class="notice-card">
+    <div class="notice-summary"><time></time><span class="notice-reasons"></span></div>
+    <div class="notice-actions"><button type="button" data-action="edit" aria-label="근무 일정 수정">일정 수정</button><button type="button" data-action="dismiss">닫기</button></div>
+    <div class="notice-editor"></div><small class="notice-error" role="status"></small>
+  </section></template>
+</section>
+<output id="quickError" role="status"></output></main>
+<script>
+const el=id=>document.getElementById(id);
+let model=null,busy=false,generation=0,offset=0,lastLoad=0,refreshDelay=10000,unresolved=null,pageActive=true;
+const clockNow=()=>Date.now()+offset;
+const clockFormat=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const workDateFormat=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'long',day:'numeric',weekday:'long'});
+function formatClock(){
+  const now=clockNow(),value=clockFormat.format(now),minute=value.slice(0,5);
+  if(el('clockHM').textContent!==minute){
+    el('clockHM').textContent=minute;
+    el('clock').setAttribute('aria-label','서울 기준 현재 시각 '+minute);
+  }
+  el('clockSec').textContent=value.slice(5);el('clock').dateTime=value;
+  el('ruler').style.setProperty('--progress',(Number(value.slice(-2))/60*100)+'%');
+  const elapsed=model?.closed?'미확정':model?.IN?durationLabel(Math.max(0,((model.OUT?.received||now)-model.IN.received)/60000)):'—';
+  if(el('elapsed').textContent!==elapsed)el('elapsed').textContent=elapsed;
+}
+function draw(){
+  if(!model)return;
+  el('name').textContent=model.name+'님, 안녕하세요';el('day').textContent=workDateFormat.format(new Date(model.day+'T12:00:00+09:00'));
+  el('in').textContent=stampTime(model.IN?.received);el('out').textContent=stampTime(model.OUT?.received);
+  const phase=model.OUT?'done':model.closed?'closed':model.IN?'working':'ready';
+  el('punchCard').dataset.phase=phase;el('state').textContent={done:'퇴근 완료',closed:'퇴근 미기록',working:'근무 중',ready:'출근 전'}[phase];
+  el('punch').setAttribute('aria-busy',String(busy));
+  el('punch').disabled=busy||!!model.OUT||model.closed||model.paused;
+  el('punch').textContent=busy?'기록 확인 중…':model.closed?'자동 마감':model.OUT?'기록 완료':model.IN?'퇴근하기':'출근하기';
+  if(model.closed)el('msg').textContent='퇴근 기록 없이 마감되었습니다. 실제 퇴근 시각은 관리자에게 정정을 요청해 주세요.';
+  if(model.paused)el('msg').textContent='관리자가 근태 접수를 일시 중지했습니다.';
+  formatClock();
+}
+function remember(p){try{if(p)sessionStorage.setItem('ab-pending',JSON.stringify(p));else sessionStorage.removeItem('ab-pending');}catch(e){}}
+function recalled(){try{return JSON.parse(sessionStorage.getItem('ab-pending'));}catch(e){return null;}}
+async function refresh(){
+  if(busy)return;
+  const gen=++generation;lastLoad=Date.now();el('retryState').disabled=true;
+  try{
+    const m=await rpc('workerState');
+    if(busy||gen!==generation)return;
+    el('retryState').hidden=true;model=m;offset=m.now-Date.now();el('msg').textContent='';
+    if(unresolved){
+      if(m.owner!==unresolved.owner||m[unresolved.kind]||m.day!==unresolved.day){
+        unresolved=null;remember(null);
+      }
+      else el('msg').textContent='이전 요청이 아직 확인되지 않았습니다. 다시 누르면 서버가 중복 기록을 확인합니다.';
+    }
+    draw();
+    if(typeof scheduleWorkerReady==='function')scheduleWorkerReady();
+  }catch(e){
+    if(gen!==generation)return;
+    el('msg').textContent='근태 상태를 불러오지 못했습니다. 사내 계정과 연결을 확인해 주세요.';
+    el('punchCard').dataset.phase='error';el('state').textContent='확인 필요';el('punch').disabled=true;
+    el('punch').textContent='기록 상태 확인 필요';el('punch').setAttribute('aria-busy','false');
+    el('retryState').hidden=false;el('retryState').disabled=false;
+  }
+}
+async function punch(){
+  if(busy||!model||el('punch').disabled)return;
+  if(clockNow()>=model.until){await refresh();return;}
+  busy=true;++generation;
+  const kind=model.IN?'OUT':'IN',day=model.day;
+  const p=unresolved&&unresolved.owner===model.owner&&unresolved.day===day&&unresolved.kind===kind?unresolved:{owner:model.owner,day:day,kind:kind,id:day+'/'+kind+'/'+crypto.randomUUID()};
+  remember(p);unresolved=p;
+  el('msg').textContent='근태 기록을 저장하고 있습니다.';draw();
+  let result;
+  try{
+    try{result=await rpc('savePunch',p);}catch(e){
+      el('msg').textContent='서버에 저장된 결과를 확인하고 있습니다.';
+      for(const delay of [0,700,1600]){
+        if(delay)await new Promise(r=>setTimeout(r,delay));
+        try{result=await rpc('punchStatus',p.day,p.kind,p.id,p.owner);}catch(ignored){}
+        if(result?.ok||result?.reason==='ACCOUNT_CHANGED')break;
+      }
+      if(!result?.ok&&result?.reason!=='ACCOUNT_CHANGED')throw Error('미확정');
+    }
+    if(!pageActive)return;
+    if(!result.ok){
+      el('msg').textContent=result.reason==='ACCOUNT_CHANGED'?'로그인 계정이 바뀌어 근태 상태를 다시 확인합니다.':'현재 근무일과 출퇴근 순서를 다시 확인해 주세요.';
+      if(result.reason==='PAUSED')model.paused=true;
+      remember(null);unresolved=null;
+    }else{
+      model[kind]=result.event;
+      if(kind==='IN'&&model.closeBase)model.until=Math.min(model.until,model.closeBase);
+      el('msg').textContent=result.own?'기록했습니다.':'이미 저장된 기록을 확인했습니다.';
+      remember(null);unresolved=null;
+    }
+  }catch(e){if(pageActive){el('msg').textContent='기록 결과를 아직 확인하지 못했습니다. 연결이 복구되면 다시 확인합니다.';}}
+  finally{
+    busy=false;
+    if(pageActive){
+      draw();
+      if(result?.ok&&typeof scheduleWorkerReady==='function')scheduleWorkerReady(true);
+      if(unresolved||['ACCOUNT_CHANGED','DAY_CHANGED','DAY_CLOSED'].includes(result?.reason))refresh();
+    }
+  }
+}
+el('retryState').onclick=refresh;el('punch').addEventListener('click',punch);unresolved=recalled();refresh();
+window.addEventListener('pagehide',()=>{pageActive=false;++generation;});
+window.addEventListener('pageshow',e=>{pageActive=true;if(e.persisted)refresh();});
+window.addEventListener('focus',()=>{if(Date.now()-lastLoad>750)refresh();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+setInterval(()=>{formatClock();if(!busy&&!document.hidden&&(!model||unresolved||clockNow()>=model.until)&&Date.now()-lastLoad>refreshDelay)refresh();},1000);
+</script><style>
+#noticeBox{margin-top:30px}
+.notice-heading{gap:9px}.notice-heading h2{margin:0;font-size:20px;letter-spacing:-.05em}
+#noticeCount{font-size:12px;font-weight:650;color:#586756;border:1px solid #d3dcca;border-radius:20px;padding:1px 8px}
+.notice-intro{margin:4px 0 12px;font-size:13px;color:var(--muted)}
+#noticeList{border:1px solid var(--line);border-radius:13px;background:white;overflow:hidden}
+.notice-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px;padding:12px 18px}
+.notice-card+.notice-card{border-top:1px solid #e4e8e1}
+.notice-summary,.notice-actions,.plan-head,.monthbar,.month-switch,.pick-tools,.day-heading,.plan-actions{display:flex;align-items:center;gap:8px}
+.notice-summary{flex-wrap:wrap;column-gap:18px;row-gap:3px}.notice-summary time{min-width:132px;font-weight:650;font-size:15px}
+.notice-reasons{color:#825126;font-size:12px}
+.notice-actions button,.my-plan button,.plan-form button{color:var(--ink);border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 11px;font:inherit;font-size:13px;font-weight:600;min-height:35px}
+.notice-actions button[data-action=dismiss],.plan-form #deletePlan,.plan-form #cancelQuick{color:var(--muted);background:transparent;border-color:transparent}
+.notice-actions button:hover:enabled,.my-plan button:hover:enabled,.plan-form button:hover:enabled{background:var(--wash);border-color:#a3b6a6}
+.notice-editor,.notice-error{grid-column:1/-1}.notice-editor:not(:empty){margin-top:10px}
+.notice-error:not(:empty){margin-top:6px;color:var(--amber);font-size:13px}
+.my-plan{width:min(calc(100% - 40px),1020px);max-width:100%;max-height:92vh;max-height:92dvh;overflow:auto;overscroll-behavior:contain;color:var(--ink);border:1px solid #c9d5ca;border-radius:18px;background:#fff;padding:0 22px 22px;box-shadow:0 18px 70px #173e2a30}
+.my-plan::backdrop{background:#182d2570}
+.plan-head{position:sticky;z-index:2;top:0;justify-content:space-between;padding:15px 0;border-bottom:1px solid var(--line);background:white}
+.plan-head h2{display:flex;align-items:center;gap:10px;margin:0;font-size:21px;letter-spacing:-.055em}
+.plan-head .calendar-icon{color:var(--green)}
+.monthbar{justify-content:space-between;flex-wrap:wrap;gap:8px;margin:14px 0 12px}.month-switch{gap:5px}
+.monthbar input,.plan-form select,.plan-form input{font:inherit;background:#fff;color:var(--ink);border:1px solid #c9d4c9;border-radius:6px;max-width:100%;min-width:0}
+.monthbar input{font-size:15px;font-weight:650;padding:5px 8px;min-height:36px}
+.monthbar .arrow{min-width:34px;font-size:20px;font-weight:450;padding:0 5px;line-height:1}
+#bulkMode[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
+.pick-tools{align-items:baseline;flex-wrap:wrap;margin:0;gap:6px 12px}.pick-tools:has(#bulkTools:not([hidden])){margin:0 0 12px}
+.pick-tools p{margin:0;color:var(--muted);font-size:12px}
+.plan-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,30%);gap:18px;align-items:start}
+.calendar-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.calendar-days>small{font-size:12px;text-align:center;padding:3px 0;color:var(--muted)}
+.calendar-days>button{position:relative;display:flex;flex-direction:column;align-items:flex-start;min-width:0;min-height:70px;padding:5px 6px;gap:2px;border:1px solid #dfe5de;border-radius:6px;text-align:left;line-height:1.2}
+.calendar-days b{font-size:14px;font-variant-numeric:tabular-nums;margin-bottom:2px}
+.calendar-days button.planned{background:#edf3f9}.calendar-days button.off{background:#f6f6f2}
+.calendar-days button.issue{border-top:2px solid #ba793f;padding-top:4px}
+.calendar-days button[aria-current=date] b{text-decoration:underline;text-underline-offset:3px;color:var(--green)}
+.calendar-days button[aria-pressed=true]{outline:2px solid var(--green);outline-offset:-2px;background:#e8f2eb}
+.calendar-days button:focus-visible{outline:3px solid var(--focus);outline-offset:1px;z-index:1}
+.cal-label{font-size:11px;line-height:1.23;color:#4f6058;font-weight:450}
+.cal-label.ok{color:#24624b}.cal-label.issue{color:#8a451b;font-weight:650}.cal-label.plan{color:#3b5876;font-weight:600}
+.plan-form{min-width:0;background:#f8faf6;border:1px solid var(--line);border-radius:12px;padding:15px}
+.plan-form fieldset{border:0;margin:0;padding:0;min-width:0}.day-heading{justify-content:space-between;align-items:baseline;flex-wrap:wrap}
+.plan-form h3{margin:0;font-size:17px;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.plan-form .kind{font-size:12px;color:#3f5848;background:#e7eee5;border-radius:4px;padding:2px 6px}.plan-form .kind:empty{display:none}
+.time-grid{width:100%;margin:12px 0 15px;background:white;border:1px solid var(--line);border-radius:8px;border-spacing:0;overflow:hidden;table-layout:fixed;font-variant-numeric:tabular-nums}
+.time-grid th,.time-grid td{padding:7px 2px;text-align:center;vertical-align:top}
+.time-grid thead th{font-size:12px;font-weight:550;color:var(--muted)}
+.time-grid tr>:first-child{width:43px;text-align:left;padding-left:9px}
+.time-grid tbody th,.time-grid tbody td{border-top:1px solid #dfe6dc;padding-block:9px}
+.time-grid tbody th{font-size:12px;font-weight:650;color:#48604e}
+.time-grid td{font-size:15px;line-height:1.35;white-space:nowrap;color:#4d6054}
+.time-grid .recorded{background:#eaf3eb}.time-grid .recorded td{font-size:17px;font-weight:680;color:#234e3c}
+.time-grid td.empty{color:#788579}.time-grid small{display:block;white-space:normal;font-size:11px;line-height:1.35;font-weight:500}.time-grid small.issue{color:var(--amber)}
+.plan-form label{display:grid;gap:4px;font-size:13px;font-weight:550}
+.plan-form input,.plan-form select{width:100%;padding:7px;min-height:37px;font-size:14px}
+.batch-detail,#planStatus{font-size:13px;color:var(--muted)}.batch-detail{margin:8px 0 14px}
+.type-control{position:relative;display:block}.select-prompt{pointer-events:none;position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--muted)}
+.timed{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr));gap:8px;margin-top:9px}
+.plan-actions{justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+.plan-form .save{background:var(--green);border-color:var(--green);color:white;min-width:64px}.plan-form .save:hover:enabled{background:#0c493d;border-color:#0c493d}
+#planStatus{display:block}#planStatus:not(:empty){margin:6px 0}
+.my-plan [hidden],#noticeBox [hidden]{display:none!important}
+@media(min-width:721px){
+  .notice-editor fieldset{display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1fr);column-gap:24px;align-items:start}
+  .notice-editor .day-heading{grid-column:1/-1;margin-bottom:9px}
+  .notice-editor .time-grid{grid-column:1;grid-row:2/5;margin:0}
+  .notice-editor fieldset>label,.notice-editor .timed,.notice-editor .plan-actions,.notice-editor #overnight{grid-column:2}
+}
+@media(max-width:720px){
+  .my-plan{width:min(calc(100% - 12px),570px);max-height:96vh;max-height:96dvh;padding:0 10px 12px;border-radius:13px}
+  .plan-head{padding:10px 0}.plan-head h2{font-size:19px}.monthbar{margin:10px 0}
+  .month-switch{gap:3px}.month-switch .arrow{min-width:30px}.month-switch input{font-size:13px;padding:4px}
+  .plan-layout{display:block}#calendarEditor{margin-top:12px;scroll-margin-top:62px}
+  .calendar-days{gap:2px}.calendar-days>button{min-height:58px;padding:3px 2px}.calendar-days button.issue{padding-top:2px}
+  .calendar-days b{font-size:12px}.cal-label{font-size:10px}
+  .plan-form .timed{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .notice-card{padding:9px 12px}.notice-actions{gap:2px}.notice-actions button{min-height:40px;padding-inline:8px}
+}
+@media(max-width:620px){
+  #noticeBox{margin-top:23px}.notice-heading h2{font-size:18px}.notice-intro{font-size:12px}
+  .notice-summary{align-items:flex-start;flex-direction:column}.notice-summary time{min-width:0;font-size:14px}
+}
+</style>
+<dialog class="my-plan" id="scheduleDialog" aria-labelledby="scheduleHeading">
+<header class="plan-head"><h2 id="scheduleHeading"><span class="calendar-icon" aria-hidden="true"></span>내 근무 일정</h2><button id="closeSchedule">닫기</button></header>
+<div class="monthbar">
+  <div class="month-switch"><button class="arrow" id="prevMonth" aria-label="이전 달">‹</button><input id="myMonth" aria-label="조회 월" type="month" min="2000-01" max="2099-12"><button class="arrow" id="nextMonth" aria-label="다음 달">›</button></div>
+  <button id="bulkMode" aria-pressed="false">여러 날짜 선택</button>
+</div>
+<div class="pick-tools"><span id="bulkTools" hidden><button id="pickWork">기본 근무일 선택</button> <button id="pickNone">선택 해제</button></span><p id="pickHint" hidden>기본 근무일 선택은 휴일과 이미 등록한 개인 일정을 건너뜁니다. 날짜를 눌러 선택을 조정하세요.</p></div>
+<output id="planStatus" role="status"></output><div class="plan-layout"><div class="calendar-days" id="myDays" aria-label="월간 일정과 출퇴근 상태"></div>
+<div id="calendarEditor"><form id="planForm" class="plan-form" hidden><fieldset id="planFields">
+<div class="day-heading"><h3 id="myDay"></h3><span class="kind" id="dayKind"></span></div>
+<table class="time-grid" id="actualTime" aria-label="예정 및 실제 출퇴근 시각">
+<thead><tr><th scope="col">구분</th><th scope="col">출근</th><th scope="col">퇴근</th></tr></thead>
+<tbody>
+<tr><th scope="row">예정</th><td id="expectedIn"></td><td id="expectedOut"></td></tr>
+<tr class="recorded"><th scope="row">실제</th><td id="recordedIn"></td><td id="recordedOut"></td></tr>
+</tbody></table>
+<p id="batchDetail" class="batch-detail" hidden></p>
+<label>근무 유형<span class="type-control"><select id="planType">
+<option value="">기본 일정</option>
+<option value="단축근무">단축 근무</option>
+<option value="주말·공휴일 지원 근무">주말공휴일지원근무</option>
+<option>반차</option><option>연차</option><option>휴무</option><option>기타 근무시간 변경</option>
+</select><span class="select-prompt" id="selectPrompt" aria-hidden="true" hidden>변경할 유형 선택</span></span></label>
+<div id="planTimes" class="timed" hidden><label>예정 출근<input type="time" id="planStart"></label><label>예정 퇴근<input type="time" id="planEnd"></label></div>
+<small id="overnight" hidden>퇴근은 다음 날입니다.</small><div class="plan-actions"><button type="button" id="cancelQuick" hidden>취소</button><button type="button" id="deletePlan">일정 삭제</button><button class="save" id="applyPlan" type="submit">저장</button></div>
+</fieldset></form></div></div></dialog>
+<script>
+let personalRows=[],personalDay='',personalOwner='',personalToday='',monthRequest=0,savingPlan=false;
+let noticeGeneration=0,lastNoticeCheck=0,noticeItems=[],noticeAccount='',quickItem=null;
+let batchMode=false,selectedDays=new Set();
+const timedTypes=['반차','단축근무','주말·공휴일 지원 근무','기타 근무시간 변경'];
+let noticeReadPending=false;
+const noticeDateFormat=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',weekday:'short'});
+function cardFor(day){return el('noticeList').querySelector('[data-notice-day="'+day+'"]');}
+function renderNotices(){
+  const list=el('noticeList');
+  if(quickItem&&!noticeItems.some(n=>n.day===quickItem.day&&n.owner===quickItem.owner))endQuick();
+  for(const card of [...list.children]){
+    if(!noticeItems.some(n=>n.day===card.dataset.noticeDay&&n.owner===card.dataset.owner))card.remove();
+  }
+  noticeItems.forEach((item,index)=>{
+    let card=cardFor(item.day);
+    if(!card){
+      card=el('noticeTemplate').content.firstElementChild.cloneNode(true);
+      card.dataset.noticeDay=item.day;card.dataset.owner=item.owner;
+      const date=card.querySelector('time');date.dateTime=item.day;
+      const year=item.day.slice(0,4)===model.day.slice(0,4)?'':item.day.slice(0,4)+'년 ';
+      date.textContent=year+noticeDateFormat.format(new Date(item.day+'T12:00:00+09:00'));
+      card.setAttribute('aria-label',item.day+' 일정 안내');
+    }
+    if(card!==list.children[index])list.insertBefore(card,list.children[index]||null);
+    card.querySelector('.notice-reasons').textContent=item.tags.join(' · ');
+    const editing=quickItem?.day===item.day;
+    card.querySelector('.notice-actions').hidden=editing;
+    card.querySelector('[data-action=edit]').disabled=!!quickItem||card.hasAttribute('aria-busy');
+    card.querySelector('[data-action=dismiss]').disabled=card.hasAttribute('aria-busy');
+  });
+  el('noticeCount').textContent=noticeItems.length+'일';el('noticeBox').hidden=!noticeItems.length;
+}
+function scheduleWorkerReady(force=false){
+  if(!model||!pageActive)return;
+  el('openSchedule').disabled=model.canSchedule===false;
+  if(model.canSchedule===false){++noticeGeneration;noticeReadPending=false;noticeAccount='';noticeItems=[];renderNotices();return;}
+  const identity=model.day+'/'+model.owner;
+  if(!force&&noticeAccount===identity&&Date.now()-lastNoticeCheck<300000)return;
+  noticeAccount=identity;lastNoticeCheck=Date.now();
+  const seq=++noticeGeneration;noticeReadPending=true;
+  rpc('myScheduleNotices').then(items=>{
+    if(seq!==noticeGeneration||!pageActive||!Array.isArray(items))return;
+    noticeItems=items;renderNotices();
+  }).catch(()=>{if(seq===noticeGeneration)lastNoticeCheck=0;}).finally(()=>{if(seq===noticeGeneration)noticeReadPending=false;});
+}
+function showTimeInputs(){
+  el('selectPrompt').hidden=el('planType').selectedIndex>=0;
+  const timed=timedTypes.includes(el('planType').value);
+  el('planTimes').hidden=!timed;el('planStart').required=el('planEnd').required=timed;
+  el('overnight').hidden=!timed||!el('planEnd').value||el('planEnd').value>=el('planStart').value;
+  el('planEnd').setCustomValidity(timed&&el('planStart').value&&el('planStart').value===el('planEnd').value?'예정 출근과 다른 퇴근 시각을 입력해 주세요.':'');
+}
+function writeTimeCell(id,ms,day,issue='',adjusted=null){
+  const cell=el(id);
+  const midnight=Date.parse(day+'T00:00:00+09:00');
+  const dateNote=value=>{
+    const offset=Math.floor((value-midnight)/86400000);
+    if(offset===0)return '';
+    if(offset===1)return '다음 날';
+    if(offset===-1)return '전날';
+    return new Date(value+32400000).toISOString().slice(0,10);
+  };
+  cell.textContent=stampTime(ms);cell.classList.toggle('empty',ms==null);
+  if(ms!=null&&dateNote(ms)){
+    const note=document.createElement('small');note.textContent=dateNote(ms);cell.append(note);
+  }
+  if(adjusted!=null&&adjusted!==ms){
+    const note=document.createElement('small');note.textContent=['정정',dateNote(adjusted),stampTime(adjusted)].filter(Boolean).join(' ');cell.append(note);
+  }
+  if(issue){
+    const note=document.createElement('small');note.className='issue';note.textContent=issue;cell.append(note);
+  }
+}
+function fillDay(row){
+  el('planForm').hidden=false;el('myDay').textContent=row.day;
+  const select=el('planType');select.value=row.plan?.type||'';
+  el('dayKind').textContent=row.plan?(select.selectedOptions[0]?.text||row.plan.type):(row.calendarPending?'공휴일 달력 미등록':row.holiday?'공휴일':!row.known?'당시 일정 미보존':row.scheduled?'기본 일정':'휴무');
+  el('actualTime').hidden=false;el('batchDetail').hidden=true;
+  writeTimeCell('expectedIn',row.start,row.day);writeTimeCell('expectedOut',row.end,row.day);
+  const {punchedIn=row.clockIn,punchedOut=row.clockOut}=row;
+  writeTimeCell('recordedIn',punchedIn,row.day,row.missing?'출근 미기록':row.late?'지각':'',row.clockIn);
+  writeTimeCell('recordedOut',punchedOut,row.day,row.closed||row.missingOut?'퇴근 미기록':row.early?'조기퇴근':'',row.clockOut);
+  el('planStart').value=row.plan?.start||(row.start?stampTime(row.start):'');
+  el('planEnd').value=row.plan?.end||(row.end?stampTime(row.end):'');
+  el('deletePlan').hidden=!row.plan;el('applyPlan').textContent='저장';el('applyPlan').disabled=select.selectedIndex<0;showTimeInputs();
+}
+function dayLabels(row,today){
+  const labels=[],compact={'단축근무':'단축 근무','주말·공휴일 지원 근무':'지원근무','기타 근무시간 변경':'시간 변경'};
+  if(row.plan)labels.push([compact[row.plan.type]||row.plan.type,'plan']);
+  else if(row.calendarPending||!row.known)labels.push(['일정 미확인','muted']);
+  else if(!row.scheduled)labels.push(['휴무','muted']);
+  if(row.unplanned)labels.push(['예정 외 근무','plan']);
+  if(row.clockIn){
+    const onTime=row.scheduled&&row.start!=null&&row.clockIn<=row.start;
+    labels.push([row.inStamp==='출근'&&onTime?'정상출근':row.inStamp||'출근',row.late?'issue':'ok']);
+  }
+  else if(row.missing)labels.push(['출근 미기록','issue']);
+  else if(row.scheduled&&!row.clockOut&&row.day<today)labels.push(['출근 기록 없음','muted']);
+  if(row.clockOut){
+    const onTime=row.scheduled&&row.end!=null&&row.clockOut>=row.end;
+    labels.push([row.outStamp==='퇴근'&&onTime?'정상퇴근':row.outStamp||'퇴근',row.early?'issue':'ok']);
+  }
+  else if(row.closed||row.missingOut)labels.push(['퇴근 미기록','issue']);
+  else if(row.clockIn)labels.push(['근무 중','ok']);
+  return labels;
+}
+function markSelection(){
+  el('myDays').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(batchMode?selectedDays.has(b.dataset.day):b.dataset.day===personalDay)));
+}
+function selectDay(row){
+  personalDay=row.day;fillDay(row);markSelection();
+}
+function drawPersonalMonth(rows,day){
+  personalRows=rows;const grid=el('myDays');grid.replaceChildren();
+  for(const name of '일월화수목금토'){const h=document.createElement('small');h.textContent=name;grid.append(h);}
+  if(!rows.length){el('planForm').hidden=true;return;}
+  const pad=new Date(rows[0].day+'T12:00Z').getUTCDay();for(let i=0;i<pad;i++)grid.append(document.createElement('span'));
+  for(const row of rows){
+    const b=document.createElement('button'),n=document.createElement('b');b.type='button';b.dataset.day=row.day;n.textContent=String(Number(row.day.slice(-2)));b.append(n);
+    const labels=dayLabels(row,personalToday);
+    b.classList.toggle('off',!row.scheduled);b.classList.toggle('issue',labels.some(tag=>tag[1]==='issue'));
+    if(row.day===personalToday)b.setAttribute('aria-current','date');
+    const planned=row.scheduled&&row.day>=personalToday&&!row.clockIn&&!row.clockOut&&!row.missing;
+    b.classList.toggle('planned',planned);
+    b.setAttribute('aria-label',[row.day,...labels.map(tag=>tag[0]),...(planned?['근무 예정']:[])].join(' · '));
+    for(const [name,tone] of labels){const label=document.createElement('span');label.className='cal-label '+tone;label.textContent=name;b.append(label);}
+    grid.append(b);
+  }
+  selectDay(rows.find(r=>r.day===day)||rows[0]);
+}
+function batchSummary(){
+  const n=selectedDays.size;el('myDay').textContent=n+'일 선택';el('dayKind').textContent='';
+  const existing=personalRows.filter(r=>selectedDays.has(r.day)&&r.plan).length;
+  el('actualTime').hidden=true;el('batchDetail').hidden=false;
+  el('batchDetail').textContent=existing?'기존 개인 일정 '+existing+'일이 선택에 포함되어 있습니다.':n?'선택한 날짜에 같은 일정을 적용합니다.':'달력에서 날짜를 선택하세요.';
+  el('deletePlan').hidden=true;el('applyPlan').textContent=n+'일 적용';el('applyPlan').disabled=!n;markSelection();
+}
+function setBatch(on){
+  batchMode=on;selectedDays.clear();el('bulkMode').setAttribute('aria-pressed',String(on));
+  el('bulkTools').hidden=el('pickHint').hidden=!on;
+  if(on){
+    el('planType').value='단축근무';const row=personalRows.find(r=>r.scheduled&&r.start&&r.end&&!r.plan);
+    el('planStart').value=row?stampTime(row.start):'';el('planEnd').value=row?stampTime(row.end):'';showTimeInputs();batchSummary();
+  }else if(personalRows.length)selectDay(personalRows.find(r=>r.day===personalDay)||personalRows[0]);
+}
+async function loadPersonalMonth(day,message=''){
+  const month=day.slice(0,7);if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))return;
+  const seq=++monthRequest;personalRows=[];setBatch(false);el('bulkMode').disabled=true;el('myMonth').value=month;
+  el('planStatus').textContent='일정을 불러오는 중…';el('planForm').hidden=true;el('myDays').replaceChildren();
+  try{
+    const result=await rpc('myScheduleMonth',month);if(seq!==monthRequest)return;
+    personalOwner=result.owner;personalToday=result.today;drawPersonalMonth(result.rows,day);
+    el('bulkMode').disabled=!result.rows.length;el('planStatus').textContent=message;
+  }catch(err){if(seq===monthRequest)el('planStatus').textContent=err.message||'일정을 읽지 못했습니다. 다시 열어 주세요.';}
+}
+function endQuick(){
+  if(!quickItem)return;
+  const card=cardFor(quickItem.day);if(card)card.querySelector('.notice-error').textContent='';
+  quickItem=null;el('calendarEditor').append(el('planForm'));el('planForm').hidden=true;el('cancelQuick').hidden=true;
+}
+function openQuick(item,card){
+  if(quickItem||savingPlan)return;
+  quickItem=item;el('quickError').textContent=card.querySelector('.notice-error').textContent='';
+  card.querySelector('.notice-editor').append(el('planForm'));el('cancelQuick').hidden=false;
+  renderNotices();fillDay(item.row);el('planType').focus();
+}
+async function dismissNotice(item,card){
+  card.setAttribute('aria-busy','true');card.querySelector('.notice-error').textContent='';renderNotices();
+  try{
+    await rpc('dismissMyScheduleNotices',[item.key],item.owner);
+    const changed=noticeItems.some(n=>n.owner===item.owner&&n.day===item.day&&n.key!==item.key);
+    noticeItems=noticeItems.filter(n=>n.owner!==item.owner||n.key!==item.key);renderNotices();
+    if(noticeReadPending||changed)scheduleWorkerReady(true);
+  }catch(err){
+    card.querySelector('.notice-error').textContent='안내를 닫지 못했습니다. 다시 시도해 주세요.';
+  }finally{card.removeAttribute('aria-busy');renderNotices();}
+}
+async function commitPersonal(remove){
+  if(savingPlan||(!remove&&el('planType').selectedIndex<0))return;
+  const quick=quickItem,bulk=!quick&&batchMode;
+  const rows=quick?[quick.row]:personalRows.filter(r=>bulk?selectedDays.has(r.day):r.day===personalDay);
+  if(!rows.length)return;
+  const type=remove?null:el('planType').value||null,day=rows[0].day;
+  const dates=rows.map(r=>({day:r.day,before:r.plan||null}));
+  const payload={type,start:el('planStart').value,end:el('planEnd').value,expectedOwner:quick?quick.owner:personalOwner};
+  const status=quick?cardFor(quick.day).querySelector('.notice-error'):el('planStatus');status.textContent='일정을 저장하는 중…';
+  savingPlan=true;el('myMonth').disabled=true;el('planFields').disabled=true;
+  try{
+    if(bulk)await rpc('saveMySchedules',{...payload,dates});
+    else await rpc('saveMySchedule',{...payload,...dates[0]});
+    scheduleWorkerReady(true);
+    if(quick){endQuick();renderNotices();}
+    else await loadPersonalMonth(day);
+  }catch(err){
+    const message=err.message||'저장 결과를 확인해 주세요.';
+    if(/다른 창|계정이 바뀌/.test(message)){
+      if(quick){endQuick();renderNotices();el('quickError').textContent=message;scheduleWorkerReady(true);}
+      else await loadPersonalMonth(day,message);
+    }else status.textContent=message+' 같은 일정으로 다시 저장할 수 있습니다.';
+  }finally{savingPlan=false;el('myMonth').disabled=false;el('planFields').disabled=false;}
+}
+function moveMonth(offset){
+  if(savingPlan||!el('myMonth').value)return;
+  const [y,m]=el('myMonth').value.split('-').map(Number);
+  loadPersonalMonth(new Date(Date.UTC(y,m-1+offset,1)).toISOString().slice(0,10));
+}
+el('openSchedule').onclick=()=>{if(!model||savingPlan)return;endQuick();renderNotices();el('scheduleDialog').showModal();loadPersonalMonth(model.day);};
+el('cancelQuick').onclick=()=>{
+  const card=cardFor(quickItem.day);endQuick();renderNotices();card?.querySelector('[data-action=edit]').focus();
+};
+el('noticeList').onclick=e=>{
+  const button=e.target.closest('button[data-action]');if(!button||button.disabled)return;
+  const card=button.closest('.notice-card'),item=noticeItems.find(n=>n.day===card.dataset.noticeDay&&n.owner===card.dataset.owner);
+  if(!item)return;
+  if(button.dataset.action==='dismiss')dismissNotice(item,card);else openQuick(item,card);
+};
+el('myDays').onclick=e=>{
+  const b=e.target.closest('button');if(!b||savingPlan)return;
+  const day=b.dataset.day;el('planStatus').textContent='';
+  if(batchMode){if(selectedDays.has(day))selectedDays.delete(day);else selectedDays.add(day);batchSummary();}
+  else{selectDay(personalRows.find(r=>r.day===day));if(matchMedia('(max-width:720px)').matches)el('planForm').scrollIntoView({block:'nearest'});}
+};
+el('bulkMode').onclick=()=>{if(!savingPlan)setBatch(!batchMode);};
+function pickDays(predicate){if(!savingPlan){selectedDays=new Set(personalRows.filter(predicate).map(r=>r.day));batchSummary();}}
+el('pickWork').onclick=()=>pickDays(r=>r.known&&r.scheduled&&!r.plan&&!r.holiday&&!r.calendarPending);
+el('pickNone').onclick=()=>pickDays(()=>false);
+el('closeSchedule').onclick=()=>{if(!savingPlan)el('scheduleDialog').close();};
+el('scheduleDialog').oncancel=e=>{if(savingPlan)e.preventDefault();};
+el('scheduleDialog').onclose=()=>{++monthRequest;};
+el('myMonth').onchange=()=>{if(!savingPlan)loadPersonalMonth(el('myMonth').value+'-01');};
+el('prevMonth').onclick=()=>moveMonth(-1);el('nextMonth').onclick=()=>moveMonth(1);
+el('planType').onchange=()=>{showTimeInputs();if(quickItem||!batchMode)el('applyPlan').disabled=el('planType').selectedIndex<0;};el('planStart').oninput=el('planEnd').oninput=showTimeInputs;
+el('planForm').onsubmit=e=>{e.preventDefault();commitPersonal(false);};el('deletePlan').onclick=()=>commitPersonal(true);
+if(model)scheduleWorkerReady();
+setInterval(()=>{if(!document.hidden&&!busy)scheduleWorkerReady();},60000);
+</script>
+</body></html>

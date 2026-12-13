@@ -1,27 +1,63 @@
 'use strict';
-const {JSDOM}=require('jsdom'),{context}=require('./verify.cjs'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const root=path.join(__dirname,'../AppsScript'),file=n=>fs.readFileSync(path.join(root,n+'.html'),'utf8');
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {context}=require('./verify.cjs'),{JSDOM}=require('jsdom');
+const f=context({standalone:true}),a=f.api,b=f.book;
+const month='2026-12',day=month+'-14',next=month+'-15',at=(day,time)=>Date.parse(day+'T'+time+':00+09:00');
+let now=at(day,'12:00');a.Date=class extends Date{static now(){return now;}};
+const set=(k,v)=>b.getSheetByName('SETTINGS').data.find(r=>r[0]===k)[1]=v;
+for(const [k,v] of Object.entries({DEFAULT_DAYS:'1,2,3,4,5',DEFAULT_START:'09:30',DEFAULT_END:'18:00',LATE_GRACE_MIN:'2',MISSING_GRACE_MIN:'5',AUTO_CLOSE_FROM:day}))set(k,v);
+for(let i=2;i<=40;i++)b.getSheetByName('MEMBERS').data.push(['w'+i+'@corp.test','작업자 '+i,'재직','WORKER','M'+i,i]);
+const roster=a.roster_(b),s=b.getSheetByName('SCHEDULE'),c=a.context_(false);
+s.data.push([day,'M38','14:00','18:00','반차','',''],[day,'M39','','','휴가','',''],[day,'M40','','','휴무','','']);
+for(const [i,m] of roster.entries()){
+  if(i>=34)continue;
+  const p={day,kind:'IN',id:day+'/IN/'+crypto.randomUUID()};
+  a.savePunch_({...c,member:m},p,at(day,i<3?'09:47':'09:30'));
+}
+a.captureDayPolicy_(b);
+let data=a.monthlyReport(month);
+const daily=()=>data.rows.filter(r=>r.day===day);
+assert.equal(daily().filter(r=>r.lateMin===17).length,3);
+assert.equal(daily().filter(r=>r.missingIn).length,3);
+assert.equal(daily().filter(r=>r.missingOut).length,0);
+assert.equal(daily().filter(r=>r.scheduled).length,38);
+assert.equal(a.reportDay_(roster[0],day,{t:at(day,'09:32')+1},null,null,c.settings,now).lateMin,3);
+const first=daily()[0].arrive;
+a.correctAttendance({member:roster[0].id,day,kind:'IN',event:first.id,before:first.t,at:at(day,'09:30'),reason:'근무 시작 확인'});
+now=at(next,'12:00');set('DEFAULT_START','11:00');set('LATE_GRACE_MIN','50');s.data[1][2]='08:00';
+a.captureDayPolicy_(b);data=a.monthlyReport(month);
+assert.equal(daily()[0].lateMin,0);assert.equal(daily()[0].arrive.original,first.t);assert.equal(daily()[0].arrive.history[0].reason,'근무 시작 확인');
+const workerTimes=a.personalDayView_(daily()[0]);assert.equal(workerTimes.punchedIn,first.t);assert.equal(workerTimes.clockIn,at(day,'09:30'));
+assert.equal(daily()[1].lateMin,17);assert.equal(daily()[1].scheduleStart,at(day,'09:30'));
+assert.equal(daily().find(r=>r.member==='M38').scheduleStart,at(day,'14:00'));
+assert.equal(data.rows.find(r=>r.day===month+'-02').policyKnown,false);
+const dir=path.join(__dirname,'../AppsScript'),read=f=>fs.readFileSync(path.join(dir,f+'.html'),'utf8');
+const html=read('Admin').replace(/<\?!= part_\('(\w+)'\) \?>/g,(_,f)=>read(f));
+const calls=[];let failNext=false;
+const dom=new JSDOM(html,{runScripts:'dangerously',pretendToBeVisual:true,url:'https://app.invalid/',beforeParse(w){
+  w.attendancePreviewDay=day;
+  w.google={script:{run:{withSuccessHandler:ok=>({withFailureHandler:fail=>({adminScheduleRevision:()=>ok(a.adminScheduleRevision()),monthlyReport:m=>{
+    calls.push(m);const err=failNext;failNext=false;queueMicrotask(()=>err?fail(Error('테스트 오류')):ok(data));
+  }})})}}};
+}});
 (async()=>{
- const f=context(),a=f.api,c=a.context_(false),day=a.today_(Date.now(),c.settings),month=day.slice(0,7);
- for(let i=2;i<=40;i++)f.book.getSheetByName('MEMBERS').data.push(['M'+i,i,'작업자 '+i,'w'+i+'@corp.test','w'+i,'WORKER',true]);
- const roster=a.roster_(f.book),s=f.book.getSheetByName('SCHEDULE');
- for(const m of roster){
-  const p={day,kind:'IN',id:day+'/IN/'+require('crypto').randomUUID()};
-  a.savePunch_({...c,member:m},p,Date.now());
-  s.data.push([day,m.id,'09:00','18:00','60','0','','','검토 메모']);
- }
- const data=a.monthlyReport(month),html=file('Admin').replace(/<\?!= part_\('Common'\) \?>/,file('Common'));
- const d=new JSDOM(html,{runScripts:'dangerously',url:'https://app.invalid/',beforeParse(w){
-   w.HTMLElement.prototype.scrollIntoView=()=>{};
-   w.google={script:{run:{withSuccessHandler:ok=>({withFailureHandler:()=>({monthlyReport:()=>queueMicrotask(()=>ok(data))})})}}};
- }});
- await new Promise(r=>setImmediate(r));const doc=d.window.document;
- assert.equal(doc.querySelectorAll('tbody tr').length,40);
- doc.querySelector('[data-view="Calendar"]').click();assert.equal(doc.querySelectorAll('button[data-date]').length,data.days);
- doc.querySelector('[data-date="'+day+'"]').click();assert(doc.querySelector('#body > p').textContent.includes('작업자 40'));
- doc.querySelector('[data-view="Monthly Matrix"]').click();assert.equal(doc.querySelectorAll('tbody tr').length,40);
- assert.equal(doc.querySelectorAll('td button[data-detail]').length,data.days*40);
- doc.querySelector('[data-detail="M2"][data-day="'+day+'"]').click();assert(doc.querySelector('#detail').textContent.includes('검토 메모'));
- doc.querySelector('[data-daily="'+day+'"]').click();assert.equal(doc.querySelector('#heading').textContent,'Daily Register');
- d.window.close();console.log('PASS Daily, Calendar day/roster, Monthly Matrix, person/date details for 40 members');
-})().catch(e=>{console.error(e);process.exitCode=1;});
+ const doc=dom.window.document,tick=()=>new Promise(r=>setImmediate(r)),click=s=>doc.querySelector(s).click();
+ assert.match(doc.querySelector('#status').textContent,/불러오는 중/);
+ const expectedIssues=()=>daily().filter(r=>r.lateMin||r.missingIn||r.missingOut||r.outStamp==='조기퇴근').length;
+ const issues=()=>[...doc.querySelectorAll('#daily > .tablebox tbody tr')];
+ await tick();assert.equal(issues().length,expectedIssues());
+ assert.equal(doc.querySelectorAll('#calendar button').length,31);
+ assert.equal(doc.querySelectorAll('#fullDay table').length,0);
+ assert.equal(doc.querySelectorAll('#monthly tbody tr').length,2);
+ assert.match(doc.querySelector('#monthly tbody').textContent,/17분/);
+ click('[data-date="2026-12-02"]');assert.match(doc.querySelector('#daily').textContent,/당시 일정/);
+ click('[data-date="2026-12-14"]');assert.equal(issues().length,expectedIssues());
+ assert.equal(calls.length,1);
+ failNext=true;click('#reload');await tick();assert.match(doc.querySelector('#status').textContent,/테스트 오류/);
+ click('#reload');await tick();assert.equal(issues().length,expectedIssues());
+ f.as('w2@corp.test');a.saveMySchedule({day,type:'반차',start:'10:00',end:'18:00',before:null});
+ f.as('admin@corp.test');data=a.monthlyReport(month);
+ dom.window.dispatchEvent(new dom.window.Event('focus'));await tick();await tick();
+ assert.equal(issues().length,expectedIssues());assert.equal(doc.querySelectorAll('#daily .issue.late').length,1);assert.equal(doc.querySelectorAll('#monthly tbody tr').length,1);
+ dom.window.close();console.log('PASS 40 members, missing vs late, grace rounding, snapshot after settings/schedule changes, audit, cached navigation, loading/error/retry');
+})().catch(e=>{console.error(e);dom.window.close();process.exitCode=1;});

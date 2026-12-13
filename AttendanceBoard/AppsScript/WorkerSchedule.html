@@ -1,0 +1,346 @@
+<style>
+#noticeBox{margin-top:30px}
+.notice-heading{gap:9px}.notice-heading h2{margin:0;font-size:20px;letter-spacing:-.05em}
+#noticeCount{font-size:12px;font-weight:650;color:#586756;border:1px solid #d3dcca;border-radius:20px;padding:1px 8px}
+.notice-intro{margin:4px 0 12px;font-size:13px;color:var(--muted)}
+#noticeList{border:1px solid var(--line);border-radius:13px;background:white;overflow:hidden}
+.notice-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px;padding:12px 18px}
+.notice-card+.notice-card{border-top:1px solid #e4e8e1}
+.notice-summary,.notice-actions,.plan-head,.monthbar,.month-switch,.pick-tools,.day-heading,.plan-actions{display:flex;align-items:center;gap:8px}
+.notice-summary{flex-wrap:wrap;column-gap:18px;row-gap:3px}.notice-summary time{min-width:132px;font-weight:650;font-size:15px}
+.notice-reasons{color:#825126;font-size:12px}
+.notice-actions button,.my-plan button,.plan-form button{color:var(--ink);border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 11px;font:inherit;font-size:13px;font-weight:600;min-height:35px}
+.notice-actions button[data-action=dismiss],.plan-form #deletePlan,.plan-form #cancelQuick{color:var(--muted);background:transparent;border-color:transparent}
+.notice-actions button:hover:enabled,.my-plan button:hover:enabled,.plan-form button:hover:enabled{background:var(--wash);border-color:#a3b6a6}
+.notice-editor,.notice-error{grid-column:1/-1}.notice-editor:not(:empty){margin-top:10px}
+.notice-error:not(:empty){margin-top:6px;color:var(--amber);font-size:13px}
+.my-plan{width:min(calc(100% - 40px),1020px);max-width:100%;max-height:92vh;max-height:92dvh;overflow:auto;overscroll-behavior:contain;color:var(--ink);border:1px solid #c9d5ca;border-radius:18px;background:#fff;padding:0 22px 22px;box-shadow:0 18px 70px #173e2a30}
+.my-plan::backdrop{background:#182d2570}
+.plan-head{position:sticky;z-index:2;top:0;justify-content:space-between;padding:15px 0;border-bottom:1px solid var(--line);background:white}
+.plan-head h2{display:flex;align-items:center;gap:10px;margin:0;font-size:21px;letter-spacing:-.055em}
+.plan-head .calendar-icon{color:var(--green)}
+.monthbar{justify-content:space-between;flex-wrap:wrap;gap:8px;margin:14px 0 12px}.month-switch{gap:5px}
+.monthbar input,.plan-form select,.plan-form input{font:inherit;background:#fff;color:var(--ink);border:1px solid #c9d4c9;border-radius:6px;max-width:100%;min-width:0}
+.monthbar input{font-size:15px;font-weight:650;padding:5px 8px;min-height:36px}
+.monthbar .arrow{min-width:34px;font-size:20px;font-weight:450;padding:0 5px;line-height:1}
+#bulkMode[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
+.pick-tools{align-items:baseline;flex-wrap:wrap;margin:0;gap:6px 12px}.pick-tools:has(#bulkTools:not([hidden])){margin:0 0 12px}
+.pick-tools p{margin:0;color:var(--muted);font-size:12px}
+.plan-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,30%);gap:18px;align-items:start}
+.calendar-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.calendar-days>small{font-size:12px;text-align:center;padding:3px 0;color:var(--muted)}
+.calendar-days>button{position:relative;display:flex;flex-direction:column;align-items:flex-start;min-width:0;min-height:70px;padding:5px 6px;gap:2px;border:1px solid #dfe5de;border-radius:6px;text-align:left;line-height:1.2}
+.calendar-days b{font-size:14px;font-variant-numeric:tabular-nums;margin-bottom:2px}
+.calendar-days button.planned{background:#edf3f9}.calendar-days button.off{background:#f6f6f2}
+.calendar-days button.issue{border-top:2px solid #ba793f;padding-top:4px}
+.calendar-days button[aria-current=date] b{text-decoration:underline;text-underline-offset:3px;color:var(--green)}
+.calendar-days button[aria-pressed=true]{outline:2px solid var(--green);outline-offset:-2px;background:#e8f2eb}
+.calendar-days button:focus-visible{outline:3px solid var(--focus);outline-offset:1px;z-index:1}
+.cal-label{font-size:11px;line-height:1.23;color:#4f6058;font-weight:450}
+.cal-label.ok{color:#24624b}.cal-label.issue{color:#8a451b;font-weight:650}.cal-label.plan{color:#3b5876;font-weight:600}
+.plan-form{min-width:0;background:#f8faf6;border:1px solid var(--line);border-radius:12px;padding:15px}
+.plan-form fieldset{border:0;margin:0;padding:0;min-width:0}.day-heading{justify-content:space-between;align-items:baseline;flex-wrap:wrap}
+.plan-form h3{margin:0;font-size:17px;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.plan-form .kind{font-size:12px;color:#3f5848;background:#e7eee5;border-radius:4px;padding:2px 6px}.plan-form .kind:empty{display:none}
+.time-grid{width:100%;margin:12px 0 15px;background:white;border:1px solid var(--line);border-radius:8px;border-spacing:0;overflow:hidden;table-layout:fixed;font-variant-numeric:tabular-nums}
+.time-grid th,.time-grid td{padding:7px 2px;text-align:center;vertical-align:top}
+.time-grid thead th{font-size:12px;font-weight:550;color:var(--muted)}
+.time-grid tr>:first-child{width:43px;text-align:left;padding-left:9px}
+.time-grid tbody th,.time-grid tbody td{border-top:1px solid #dfe6dc;padding-block:9px}
+.time-grid tbody th{font-size:12px;font-weight:650;color:#48604e}
+.time-grid td{font-size:15px;line-height:1.35;white-space:nowrap;color:#4d6054}
+.time-grid .recorded{background:#eaf3eb}.time-grid .recorded td{font-size:17px;font-weight:680;color:#234e3c}
+.time-grid td.empty{color:#788579}.time-grid small{display:block;white-space:normal;font-size:11px;line-height:1.35;font-weight:500}.time-grid small.issue{color:var(--amber)}
+.plan-form label{display:grid;gap:4px;font-size:13px;font-weight:550}
+.plan-form input,.plan-form select{width:100%;padding:7px;min-height:37px;font-size:14px}
+.batch-detail,#planStatus{font-size:13px;color:var(--muted)}.batch-detail{margin:8px 0 14px}
+.type-control{position:relative;display:block}.select-prompt{pointer-events:none;position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--muted)}
+.timed{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr));gap:8px;margin-top:9px}
+.plan-actions{justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+.plan-form .save{background:var(--green);border-color:var(--green);color:white;min-width:64px}.plan-form .save:hover:enabled{background:#0c493d;border-color:#0c493d}
+#planStatus{display:block}#planStatus:not(:empty){margin:6px 0}
+.my-plan [hidden],#noticeBox [hidden]{display:none!important}
+@media(min-width:721px){
+  .notice-editor fieldset{display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1fr);column-gap:24px;align-items:start}
+  .notice-editor .day-heading{grid-column:1/-1;margin-bottom:9px}
+  .notice-editor .time-grid{grid-column:1;grid-row:2/5;margin:0}
+  .notice-editor fieldset>label,.notice-editor .timed,.notice-editor .plan-actions,.notice-editor #overnight{grid-column:2}
+}
+@media(max-width:720px){
+  .my-plan{width:min(calc(100% - 12px),570px);max-height:96vh;max-height:96dvh;padding:0 10px 12px;border-radius:13px}
+  .plan-head{padding:10px 0}.plan-head h2{font-size:19px}.monthbar{margin:10px 0}
+  .month-switch{gap:3px}.month-switch .arrow{min-width:30px}.month-switch input{font-size:13px;padding:4px}
+  .plan-layout{display:block}#calendarEditor{margin-top:12px;scroll-margin-top:62px}
+  .calendar-days{gap:2px}.calendar-days>button{min-height:58px;padding:3px 2px}.calendar-days button.issue{padding-top:2px}
+  .calendar-days b{font-size:12px}.cal-label{font-size:10px}
+  .plan-form .timed{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .notice-card{padding:9px 12px}.notice-actions{gap:2px}.notice-actions button{min-height:40px;padding-inline:8px}
+}
+@media(max-width:620px){
+  #noticeBox{margin-top:23px}.notice-heading h2{font-size:18px}.notice-intro{font-size:12px}
+  .notice-summary{align-items:flex-start;flex-direction:column}.notice-summary time{min-width:0;font-size:14px}
+}
+</style>
+<dialog class="my-plan" id="scheduleDialog" aria-labelledby="scheduleHeading">
+<header class="plan-head"><h2 id="scheduleHeading"><span class="calendar-icon" aria-hidden="true"></span>내 근무 일정</h2><button id="closeSchedule">닫기</button></header>
+<div class="monthbar">
+  <div class="month-switch"><button class="arrow" id="prevMonth" aria-label="이전 달">‹</button><input id="myMonth" aria-label="조회 월" type="month" min="2000-01" max="2099-12"><button class="arrow" id="nextMonth" aria-label="다음 달">›</button></div>
+  <button id="bulkMode" aria-pressed="false">여러 날짜 선택</button>
+</div>
+<div class="pick-tools"><span id="bulkTools" hidden><button id="pickWork">기본 근무일 선택</button> <button id="pickNone">선택 해제</button></span><p id="pickHint" hidden>기본 근무일 선택은 휴일과 이미 등록한 개인 일정을 건너뜁니다. 날짜를 눌러 선택을 조정하세요.</p></div>
+<output id="planStatus" role="status"></output><div class="plan-layout"><div class="calendar-days" id="myDays" aria-label="월간 일정과 출퇴근 상태"></div>
+<div id="calendarEditor"><form id="planForm" class="plan-form" hidden><fieldset id="planFields">
+<div class="day-heading"><h3 id="myDay"></h3><span class="kind" id="dayKind"></span></div>
+<table class="time-grid" id="actualTime" aria-label="예정 및 실제 출퇴근 시각">
+<thead><tr><th scope="col">구분</th><th scope="col">출근</th><th scope="col">퇴근</th></tr></thead>
+<tbody>
+<tr><th scope="row">예정</th><td id="expectedIn"></td><td id="expectedOut"></td></tr>
+<tr class="recorded"><th scope="row">실제</th><td id="recordedIn"></td><td id="recordedOut"></td></tr>
+</tbody></table>
+<p id="batchDetail" class="batch-detail" hidden></p>
+<label>근무 유형<span class="type-control"><select id="planType">
+<option value="">기본 일정</option>
+<option value="단축근무">단축 근무</option>
+<option value="주말·공휴일 지원 근무">주말공휴일지원근무</option>
+<option>반차</option><option>연차</option><option>휴무</option><option>기타 근무시간 변경</option>
+</select><span class="select-prompt" id="selectPrompt" aria-hidden="true" hidden>변경할 유형 선택</span></span></label>
+<div id="planTimes" class="timed" hidden><label>예정 출근<input type="time" id="planStart"></label><label>예정 퇴근<input type="time" id="planEnd"></label></div>
+<small id="overnight" hidden>퇴근은 다음 날입니다.</small><div class="plan-actions"><button type="button" id="cancelQuick" hidden>취소</button><button type="button" id="deletePlan">일정 삭제</button><button class="save" id="applyPlan" type="submit">저장</button></div>
+</fieldset></form></div></div></dialog>
+<script>
+let personalRows=[],personalDay='',personalOwner='',personalToday='',monthRequest=0,savingPlan=false;
+let noticeGeneration=0,lastNoticeCheck=0,noticeItems=[],noticeAccount='',quickItem=null;
+let batchMode=false,selectedDays=new Set();
+const timedTypes=['반차','단축근무','주말·공휴일 지원 근무','기타 근무시간 변경'];
+let noticeReadPending=false;
+const noticeDateFormat=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',weekday:'short'});
+function cardFor(day){return el('noticeList').querySelector('[data-notice-day="'+day+'"]');}
+function renderNotices(){
+  const list=el('noticeList');
+  if(quickItem&&!noticeItems.some(n=>n.day===quickItem.day&&n.owner===quickItem.owner))endQuick();
+  for(const card of [...list.children]){
+    if(!noticeItems.some(n=>n.day===card.dataset.noticeDay&&n.owner===card.dataset.owner))card.remove();
+  }
+  noticeItems.forEach((item,index)=>{
+    let card=cardFor(item.day);
+    if(!card){
+      card=el('noticeTemplate').content.firstElementChild.cloneNode(true);
+      card.dataset.noticeDay=item.day;card.dataset.owner=item.owner;
+      const date=card.querySelector('time');date.dateTime=item.day;
+      const year=item.day.slice(0,4)===model.day.slice(0,4)?'':item.day.slice(0,4)+'년 ';
+      date.textContent=year+noticeDateFormat.format(new Date(item.day+'T12:00:00+09:00'));
+      card.setAttribute('aria-label',item.day+' 일정 안내');
+    }
+    if(card!==list.children[index])list.insertBefore(card,list.children[index]||null);
+    card.querySelector('.notice-reasons').textContent=item.tags.join(' · ');
+    const editing=quickItem?.day===item.day;
+    card.querySelector('.notice-actions').hidden=editing;
+    card.querySelector('[data-action=edit]').disabled=!!quickItem||card.hasAttribute('aria-busy');
+    card.querySelector('[data-action=dismiss]').disabled=card.hasAttribute('aria-busy');
+  });
+  el('noticeCount').textContent=noticeItems.length+'일';el('noticeBox').hidden=!noticeItems.length;
+}
+function scheduleWorkerReady(force=false){
+  if(!model||!pageActive)return;
+  el('openSchedule').disabled=model.canSchedule===false;
+  if(model.canSchedule===false){++noticeGeneration;noticeReadPending=false;noticeAccount='';noticeItems=[];renderNotices();return;}
+  const identity=model.day+'/'+model.owner;
+  if(!force&&noticeAccount===identity&&Date.now()-lastNoticeCheck<300000)return;
+  noticeAccount=identity;lastNoticeCheck=Date.now();
+  const seq=++noticeGeneration;noticeReadPending=true;
+  rpc('myScheduleNotices').then(items=>{
+    if(seq!==noticeGeneration||!pageActive||!Array.isArray(items))return;
+    noticeItems=items;renderNotices();
+  }).catch(()=>{if(seq===noticeGeneration)lastNoticeCheck=0;}).finally(()=>{if(seq===noticeGeneration)noticeReadPending=false;});
+}
+function showTimeInputs(){
+  el('selectPrompt').hidden=el('planType').selectedIndex>=0;
+  const timed=timedTypes.includes(el('planType').value);
+  el('planTimes').hidden=!timed;el('planStart').required=el('planEnd').required=timed;
+  el('overnight').hidden=!timed||!el('planEnd').value||el('planEnd').value>=el('planStart').value;
+  el('planEnd').setCustomValidity(timed&&el('planStart').value&&el('planStart').value===el('planEnd').value?'예정 출근과 다른 퇴근 시각을 입력해 주세요.':'');
+}
+function writeTimeCell(id,ms,day,issue='',adjusted=null){
+  const cell=el(id);
+  const midnight=Date.parse(day+'T00:00:00+09:00');
+  const dateNote=value=>{
+    const offset=Math.floor((value-midnight)/86400000);
+    if(offset===0)return '';
+    if(offset===1)return '다음 날';
+    if(offset===-1)return '전날';
+    return new Date(value+32400000).toISOString().slice(0,10);
+  };
+  cell.textContent=stampTime(ms);cell.classList.toggle('empty',ms==null);
+  if(ms!=null&&dateNote(ms)){
+    const note=document.createElement('small');note.textContent=dateNote(ms);cell.append(note);
+  }
+  if(adjusted!=null&&adjusted!==ms){
+    const note=document.createElement('small');note.textContent=['정정',dateNote(adjusted),stampTime(adjusted)].filter(Boolean).join(' ');cell.append(note);
+  }
+  if(issue){
+    const note=document.createElement('small');note.className='issue';note.textContent=issue;cell.append(note);
+  }
+}
+function fillDay(row){
+  el('planForm').hidden=false;el('myDay').textContent=row.day;
+  const select=el('planType');select.value=row.plan?.type||'';
+  el('dayKind').textContent=row.plan?(select.selectedOptions[0]?.text||row.plan.type):(row.calendarPending?'공휴일 달력 미등록':row.holiday?'공휴일':!row.known?'당시 일정 미보존':row.scheduled?'기본 일정':'휴무');
+  el('actualTime').hidden=false;el('batchDetail').hidden=true;
+  writeTimeCell('expectedIn',row.start,row.day);writeTimeCell('expectedOut',row.end,row.day);
+  const {punchedIn=row.clockIn,punchedOut=row.clockOut}=row;
+  writeTimeCell('recordedIn',punchedIn,row.day,row.missing?'출근 미기록':row.late?'지각':'',row.clockIn);
+  writeTimeCell('recordedOut',punchedOut,row.day,row.closed||row.missingOut?'퇴근 미기록':row.early?'조기퇴근':'',row.clockOut);
+  el('planStart').value=row.plan?.start||(row.start?stampTime(row.start):'');
+  el('planEnd').value=row.plan?.end||(row.end?stampTime(row.end):'');
+  el('deletePlan').hidden=!row.plan;el('applyPlan').textContent='저장';el('applyPlan').disabled=select.selectedIndex<0;showTimeInputs();
+}
+function dayLabels(row,today){
+  const labels=[],compact={'단축근무':'단축 근무','주말·공휴일 지원 근무':'지원근무','기타 근무시간 변경':'시간 변경'};
+  if(row.plan)labels.push([compact[row.plan.type]||row.plan.type,'plan']);
+  else if(row.calendarPending||!row.known)labels.push(['일정 미확인','muted']);
+  else if(!row.scheduled)labels.push(['휴무','muted']);
+  if(row.unplanned)labels.push(['예정 외 근무','plan']);
+  if(row.clockIn){
+    const onTime=row.scheduled&&row.start!=null&&row.clockIn<=row.start;
+    labels.push([row.inStamp==='출근'&&onTime?'정상출근':row.inStamp||'출근',row.late?'issue':'ok']);
+  }
+  else if(row.missing)labels.push(['출근 미기록','issue']);
+  else if(row.scheduled&&!row.clockOut&&row.day<today)labels.push(['출근 기록 없음','muted']);
+  if(row.clockOut){
+    const onTime=row.scheduled&&row.end!=null&&row.clockOut>=row.end;
+    labels.push([row.outStamp==='퇴근'&&onTime?'정상퇴근':row.outStamp||'퇴근',row.early?'issue':'ok']);
+  }
+  else if(row.closed||row.missingOut)labels.push(['퇴근 미기록','issue']);
+  else if(row.clockIn)labels.push(['근무 중','ok']);
+  return labels;
+}
+function markSelection(){
+  el('myDays').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(batchMode?selectedDays.has(b.dataset.day):b.dataset.day===personalDay)));
+}
+function selectDay(row){
+  personalDay=row.day;fillDay(row);markSelection();
+}
+function drawPersonalMonth(rows,day){
+  personalRows=rows;const grid=el('myDays');grid.replaceChildren();
+  for(const name of '일월화수목금토'){const h=document.createElement('small');h.textContent=name;grid.append(h);}
+  if(!rows.length){el('planForm').hidden=true;return;}
+  const pad=new Date(rows[0].day+'T12:00Z').getUTCDay();for(let i=0;i<pad;i++)grid.append(document.createElement('span'));
+  for(const row of rows){
+    const b=document.createElement('button'),n=document.createElement('b');b.type='button';b.dataset.day=row.day;n.textContent=String(Number(row.day.slice(-2)));b.append(n);
+    const labels=dayLabels(row,personalToday);
+    b.classList.toggle('off',!row.scheduled);b.classList.toggle('issue',labels.some(tag=>tag[1]==='issue'));
+    if(row.day===personalToday)b.setAttribute('aria-current','date');
+    const planned=row.scheduled&&row.day>=personalToday&&!row.clockIn&&!row.clockOut&&!row.missing;
+    b.classList.toggle('planned',planned);
+    b.setAttribute('aria-label',[row.day,...labels.map(tag=>tag[0]),...(planned?['근무 예정']:[])].join(' · '));
+    for(const [name,tone] of labels){const label=document.createElement('span');label.className='cal-label '+tone;label.textContent=name;b.append(label);}
+    grid.append(b);
+  }
+  selectDay(rows.find(r=>r.day===day)||rows[0]);
+}
+function batchSummary(){
+  const n=selectedDays.size;el('myDay').textContent=n+'일 선택';el('dayKind').textContent='';
+  const existing=personalRows.filter(r=>selectedDays.has(r.day)&&r.plan).length;
+  el('actualTime').hidden=true;el('batchDetail').hidden=false;
+  el('batchDetail').textContent=existing?'기존 개인 일정 '+existing+'일이 선택에 포함되어 있습니다.':n?'선택한 날짜에 같은 일정을 적용합니다.':'달력에서 날짜를 선택하세요.';
+  el('deletePlan').hidden=true;el('applyPlan').textContent=n+'일 적용';el('applyPlan').disabled=!n;markSelection();
+}
+function setBatch(on){
+  batchMode=on;selectedDays.clear();el('bulkMode').setAttribute('aria-pressed',String(on));
+  el('bulkTools').hidden=el('pickHint').hidden=!on;
+  if(on){
+    el('planType').value='단축근무';const row=personalRows.find(r=>r.scheduled&&r.start&&r.end&&!r.plan);
+    el('planStart').value=row?stampTime(row.start):'';el('planEnd').value=row?stampTime(row.end):'';showTimeInputs();batchSummary();
+  }else if(personalRows.length)selectDay(personalRows.find(r=>r.day===personalDay)||personalRows[0]);
+}
+async function loadPersonalMonth(day,message=''){
+  const month=day.slice(0,7);if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))return;
+  const seq=++monthRequest;personalRows=[];setBatch(false);el('bulkMode').disabled=true;el('myMonth').value=month;
+  el('planStatus').textContent='일정을 불러오는 중…';el('planForm').hidden=true;el('myDays').replaceChildren();
+  try{
+    const result=await rpc('myScheduleMonth',month);if(seq!==monthRequest)return;
+    personalOwner=result.owner;personalToday=result.today;drawPersonalMonth(result.rows,day);
+    el('bulkMode').disabled=!result.rows.length;el('planStatus').textContent=message;
+  }catch(err){if(seq===monthRequest)el('planStatus').textContent=err.message||'일정을 읽지 못했습니다. 다시 열어 주세요.';}
+}
+function endQuick(){
+  if(!quickItem)return;
+  const card=cardFor(quickItem.day);if(card)card.querySelector('.notice-error').textContent='';
+  quickItem=null;el('calendarEditor').append(el('planForm'));el('planForm').hidden=true;el('cancelQuick').hidden=true;
+}
+function openQuick(item,card){
+  if(quickItem||savingPlan)return;
+  quickItem=item;el('quickError').textContent=card.querySelector('.notice-error').textContent='';
+  card.querySelector('.notice-editor').append(el('planForm'));el('cancelQuick').hidden=false;
+  renderNotices();fillDay(item.row);el('planType').focus();
+}
+async function dismissNotice(item,card){
+  card.setAttribute('aria-busy','true');card.querySelector('.notice-error').textContent='';renderNotices();
+  try{
+    await rpc('dismissMyScheduleNotices',[item.key],item.owner);
+    const changed=noticeItems.some(n=>n.owner===item.owner&&n.day===item.day&&n.key!==item.key);
+    noticeItems=noticeItems.filter(n=>n.owner!==item.owner||n.key!==item.key);renderNotices();
+    if(noticeReadPending||changed)scheduleWorkerReady(true);
+  }catch(err){
+    card.querySelector('.notice-error').textContent='안내를 닫지 못했습니다. 다시 시도해 주세요.';
+  }finally{card.removeAttribute('aria-busy');renderNotices();}
+}
+async function commitPersonal(remove){
+  if(savingPlan||(!remove&&el('planType').selectedIndex<0))return;
+  const quick=quickItem,bulk=!quick&&batchMode;
+  const rows=quick?[quick.row]:personalRows.filter(r=>bulk?selectedDays.has(r.day):r.day===personalDay);
+  if(!rows.length)return;
+  const type=remove?null:el('planType').value||null,day=rows[0].day;
+  const dates=rows.map(r=>({day:r.day,before:r.plan||null}));
+  const payload={type,start:el('planStart').value,end:el('planEnd').value,expectedOwner:quick?quick.owner:personalOwner};
+  const status=quick?cardFor(quick.day).querySelector('.notice-error'):el('planStatus');status.textContent='일정을 저장하는 중…';
+  savingPlan=true;el('myMonth').disabled=true;el('planFields').disabled=true;
+  try{
+    if(bulk)await rpc('saveMySchedules',{...payload,dates});
+    else await rpc('saveMySchedule',{...payload,...dates[0]});
+    scheduleWorkerReady(true);
+    if(quick){endQuick();renderNotices();}
+    else await loadPersonalMonth(day);
+  }catch(err){
+    const message=err.message||'저장 결과를 확인해 주세요.';
+    if(/다른 창|계정이 바뀌/.test(message)){
+      if(quick){endQuick();renderNotices();el('quickError').textContent=message;scheduleWorkerReady(true);}
+      else await loadPersonalMonth(day,message);
+    }else status.textContent=message+' 같은 일정으로 다시 저장할 수 있습니다.';
+  }finally{savingPlan=false;el('myMonth').disabled=false;el('planFields').disabled=false;}
+}
+function moveMonth(offset){
+  if(savingPlan||!el('myMonth').value)return;
+  const [y,m]=el('myMonth').value.split('-').map(Number);
+  loadPersonalMonth(new Date(Date.UTC(y,m-1+offset,1)).toISOString().slice(0,10));
+}
+el('openSchedule').onclick=()=>{if(!model||savingPlan)return;endQuick();renderNotices();el('scheduleDialog').showModal();loadPersonalMonth(model.day);};
+el('cancelQuick').onclick=()=>{
+  const card=cardFor(quickItem.day);endQuick();renderNotices();card?.querySelector('[data-action=edit]').focus();
+};
+el('noticeList').onclick=e=>{
+  const button=e.target.closest('button[data-action]');if(!button||button.disabled)return;
+  const card=button.closest('.notice-card'),item=noticeItems.find(n=>n.day===card.dataset.noticeDay&&n.owner===card.dataset.owner);
+  if(!item)return;
+  if(button.dataset.action==='dismiss')dismissNotice(item,card);else openQuick(item,card);
+};
+el('myDays').onclick=e=>{
+  const b=e.target.closest('button');if(!b||savingPlan)return;
+  const day=b.dataset.day;el('planStatus').textContent='';
+  if(batchMode){if(selectedDays.has(day))selectedDays.delete(day);else selectedDays.add(day);batchSummary();}
+  else{selectDay(personalRows.find(r=>r.day===day));if(matchMedia('(max-width:720px)').matches)el('planForm').scrollIntoView({block:'nearest'});}
+};
+el('bulkMode').onclick=()=>{if(!savingPlan)setBatch(!batchMode);};
+function pickDays(predicate){if(!savingPlan){selectedDays=new Set(personalRows.filter(predicate).map(r=>r.day));batchSummary();}}
+el('pickWork').onclick=()=>pickDays(r=>r.known&&r.scheduled&&!r.plan&&!r.holiday&&!r.calendarPending);
+el('pickNone').onclick=()=>pickDays(()=>false);
+el('closeSchedule').onclick=()=>{if(!savingPlan)el('scheduleDialog').close();};
+el('scheduleDialog').oncancel=e=>{if(savingPlan)e.preventDefault();};
+el('scheduleDialog').onclose=()=>{++monthRequest;};
+el('myMonth').onchange=()=>{if(!savingPlan)loadPersonalMonth(el('myMonth').value+'-01');};
+el('prevMonth').onclick=()=>moveMonth(-1);el('nextMonth').onclick=()=>moveMonth(1);
+el('planType').onchange=()=>{showTimeInputs();if(quickItem||!batchMode)el('applyPlan').disabled=el('planType').selectedIndex<0;};el('planStart').oninput=el('planEnd').oninput=showTimeInputs;
+el('planForm').onsubmit=e=>{e.preventDefault();commitPersonal(false);};el('deletePlan').onclick=()=>commitPersonal(true);
+if(model)scheduleWorkerReady();
+setInterval(()=>{if(!document.hidden&&!busy)scheduleWorkerReady();},60000);
+</script>

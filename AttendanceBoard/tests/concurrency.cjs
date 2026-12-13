@@ -1,14 +1,13 @@
 'use strict';
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),{context}=require('./verify.cjs');
 (async()=>{
-  const f=context(),a=f.api,roster=f.book.getSheetByName('MEMBERS'),map=f.listing.getSheetByName('CONFIG');
+  const f=context(),a=f.api,roster=f.book.getSheetByName('MEMBERS');
   for(let i=1;i<=40;i++){
-    roster.data.push(['W'+i,i+1,'직원 '+i,'w'+i+'@corp.test','가상 '+i,'WORKER',true]);map.data.push(['','','가상 '+i]);
+    roster.data.push(['w'+i+'@corp.test','직원 '+i,'재직','WORKER','W'+i,i+1]);
   }
-  a.rebuildGate_(f.listing);
   const day=a.workerState().day;
   // Queue simultaneous client arrivals; each synchronous server critical section shares one mock store.
-  function send(i,p){return new Promise((ok,no)=>setImmediate(()=>{try{f.as('w'+i+'@corp.test');ok(a.savePunch(p));}catch(e){no(e);}}));}
+  function send(i,p){return new Promise((ok,no)=>setImmediate(()=>{try{f.as('w'+i+'@corp.test');ok(a.savePunch({...p,owner:'W'+i}));}catch(e){no(e);}}));}
   function operation(kind){return {day,kind,id:day+'/'+kind+'/'+crypto.randomUUID()};}
   for(const kind of ['IN','OUT']){
     const groups=Array.from({length:40},(_,i)=>[send(i+1,operation(kind)),send(i+1,operation(kind))]);

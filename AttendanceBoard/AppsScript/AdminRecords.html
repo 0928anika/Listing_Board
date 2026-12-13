@@ -1,0 +1,73 @@
+<script>
+function showDetail(id,day){
+  const p=current?.people.get(id),r=current?.days.get(day)?.rows.find(row=>row.member===id);
+  if(!r)return;
+  selected={id,day};$('feedback').textContent='';$('panelDay').textContent=day;$('panelTitle').textContent=p.name;
+  const facts=(entries)=>'<dl class="facts">'+entries.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')+'</dl>';
+  let html=facts([['예정 출근',time(r.scheduleStart)],['예정 퇴근',time(r.scheduleEnd)],['실제 출근',time(r.arrive?.t)],['실제 퇴근',time(r.leave?.t)],['출근 판정',r.inStamp],['퇴근 판정',r.outStamp],['경과시간',r.elapsed===null?'—':durationLabel(r.elapsed)]]);
+  const notes=flags(r);
+  if(notes.length)html+='<p class="warn">'+esc(notes.join(' · '))+'</p>';
+  html+='<section><h3>원본 및 정정 이력</h3>';
+  if(r.notes)html+=`<p>${esc(r.notes)}</p>`;
+  if(r.closedAt)html+=`<p class="warn">자동 마감 ${dateText(r.closedAt)} · 기준 ${dateText(r.closeDue)}</p>`;
+  for(const kind of ['IN','OUT']){
+    const e=kind==='IN'?r.arrive:r.leave,label=kind==='IN'?'출근':'퇴근';
+    html+=`<section><h3>${label}</h3><p>최초 기록 ${dateText(e?.original)} · 유효 기록 ${dateText(e?.t)}</p>`;
+    if(e?.history?.length)html+='<ol class="audit">'+e.history.map(a=>`<li>${dateText(a.at)} 정정 · ${time(a.before)} → ${time(a.t)}<br>${esc(a.reason)}</li>`).join('')+'</ol>';
+    if(e||(kind==='OUT'&&r.closedAt&&r.arrive))html+=`<details><summary>${label} 정정</summary><form data-kind="${kind}"><label>확인된 실제 시각 (서울)<input required type="datetime-local" name="at" value="${e?dateText(e.t).replace(' ','T'):''}"></label><label>정정 사유<input required name="reason" maxlength="240"></label><button>정정 저장</button></form></details>`;
+    html+='</section>';
+  }
+  $('panel').innerHTML=html+'</section>';if(!$('drawer').open)$('drawer').showModal();$('drawer').scrollTop=0;
+}
+$('drawer').addEventListener('submit',async ev=>{
+  ev.preventDefault();const form=ev.target,{id,day}=selected,r=current.days.get(day).rows.find(row=>row.member===id);
+  const kind=form.dataset.kind,e=kind==='IN'?r.arrive:r.leave,button=form.querySelector('button');button.disabled=true;
+  try{
+    await rpc('correctAttendance',{day,member:id,kind,event:e?.id||'manual-out/'+r.arrive.id,before:e?.t??null,at:Date.parse(form.elements.at.value+':00+09:00'),reason:form.elements.reason.value});
+  }catch(err){$('feedback').textContent=err.message||'정정 저장 실패';button.disabled=false;return;}
+  const sameRecord=$('drawer').open&&selected?.day===day&&selected?.id===id;
+  if(sameRecord)$('drawer').close();
+  await load(true);
+  if(sameRecord&&current?.month===day.slice(0,7)&&!$('drawer').open){showDetail(id,day);$('feedback').textContent='정정한 기록을 반영했습니다.';}
+});
+
+document.addEventListener('click',event=>{
+  const button=event.target.closest('button');
+  if(!button)return;
+  if(button.dataset.member){showDetail(button.dataset.member,button.dataset.day);return;}
+  if(button.dataset.person){showLateDates(button.dataset.person);return;}
+  if(button.dataset.date){
+    day=button.dataset.date;
+    renderCalendar();renderDay();
+    $('calendar').querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+    return;
+  }
+  switch(button.id){
+    case 'today': day=localDay();load(true,true);break;
+    case 'prevDate':
+    case 'nextDate': {
+      const offset=button.id==='nextDate'?1:-1;
+      const month=new Date(Date.UTC(+day.slice(0,4),+day.slice(5,7)-1+offset,1)).toISOString().slice(0,7);
+      if(!/^20\d{2}-\d{2}$/.test(month))break;
+      day=serverToday?.startsWith(month)?serverToday:month+'-01';
+      load();break;
+    }
+    case 'reload': load(true);break;
+    case 'close': $('drawer').close();break;
+  }
+});
+let checkingSchedule=false;
+async function checkScheduleRevision(){
+  if(!current||!Number.isInteger(current.revision)||document.hidden||$('drawer').open||checkingSchedule)return;
+  const snapshot=current;
+  checkingSchedule=true;
+  try{
+    const revision=await rpc('adminScheduleRevision');
+    if(current===snapshot&&!$('drawer').open&&Number.isInteger(revision)&&revision!==snapshot.revision)await load(true);
+  }catch(ignored){}finally{checkingSchedule=false;}
+}
+setInterval(checkScheduleRevision,30000);
+window.addEventListener('focus',checkScheduleRevision);
+$('drawer').addEventListener('close',checkScheduleRevision);
+load();
+</script>

@@ -44,7 +44,7 @@ function context({standalone=false,quickInstall=false,beforeSetup}={}){
       batchUpdate({requests},id){
         if(failure==='before'){failure='';throw Error('before write');}
         for(const {updateCells:u,appendCells:a,setDataValidation:v} of requests){
-          if(v){const sheet=books.get(id).getSheets().find(s=>s.getSheetId()===v.range.sheetId);sheet.validation=v;continue;}
+          if(v){const sheet=books.get(id).getSheets().find(s=>s.getSheetId()===v.range.sheetId);(sheet.validations??={})[v.range.startColumnIndex]=v;continue;}
           if(a){const sh=books.get(id).getSheets().find(s=>s.getSheetId()===a.sheetId);sh.data.push(a.rows[0].values.map(v=>Object.values(v.userEnteredValue)[0]));continue;}
           const sh=books.get(id).getSheets().find(s=>s.getSheetId()===u.start.sheetId);
           u.rows.forEach((r,i)=>{const vals=r.values.map(c=>c.chipRuns?'테스트 사용자':Object.values(c.userEnteredValue||{})[0]??'');
@@ -55,6 +55,11 @@ function context({standalone=false,quickInstall=false,beforeSetup}={}){
   const sourceDir=quickInstall?path.join(root,'QuickInstall'):app;
   for(const file of fs.readdirSync(sourceDir).filter(x=>x.endsWith('.gs')))vm.runInContext(fs.readFileSync(path.join(sourceDir,file),'utf8'),sandbox,{filename:file});
   if(beforeSetup)beforeSetup(sandbox,books,props);
+  else{
+    const host=book('bound-sheet');
+    host.insertSheet('시트1');
+    sandbox.SpreadsheetApp.getActiveSpreadsheet=()=>host;
+  }
   sandbox.setupAttendanceBoard();sandbox.setupAttendanceBoard();
   return {api:sandbox,book:books.get(props.get('AB_BOOK')),props,as:v=>identity=v,fail:v=>failure=v};
 }
@@ -73,9 +78,11 @@ test('employment dropdown covers new rows and preserves the status of legacy acc
   sheet.data.push(['former@corp.test','퇴사 예시',false,'WORKER','M002',2],['new@corp.test','신규 예시']);
   f.api.setupAttendanceBoard();
   assert.deepEqual(sheet.data.slice(1).map(r=>r[2]),['재직','퇴사','재직']);
-  assert.deepEqual(JSON.parse(JSON.stringify(sheet.validation.range)),{sheetId:sheet.getSheetId(),startRowIndex:1,startColumnIndex:2,endColumnIndex:3});
-  assert.deepEqual(Array.from(sheet.validation.rule.condition.values,v=>v.userEnteredValue),['재직','퇴사']);
-  assert.equal(sheet.validation.rule.strict,true);assert.equal(sheet.validation.rule.showCustomUi,true);
+  const status=sheet.validations[2],roles=sheet.validations[3];
+  assert.deepEqual(JSON.parse(JSON.stringify(status.range)),{sheetId:sheet.getSheetId(),startRowIndex:1,startColumnIndex:2,endColumnIndex:3});
+  assert.deepEqual(Array.from(status.rule.condition.values,v=>v.userEnteredValue),['재직','퇴사']);
+  assert.equal(status.rule.strict,true);assert.equal(status.rule.showCustomUi,true);
+  assert.deepEqual(Array.from(roles.rule.condition.values,v=>v.userEnteredValue),['WORKER','ADMIN','ADMIN_ONLY']);
   f.as('former@corp.test');assert.throws(()=>f.api.workerState(),/접근 권한/);
 });
 test('downloaded Code.gs initializes from the documented entry point and reuses the same sheet',()=>{
@@ -86,19 +93,25 @@ test('downloaded Code.gs initializes from the documented entry point and reuses 
   v.Session.getActiveUser=()=>({getEmail:()=>'worker@corp.test'});
   assert.throws(()=>v.setupAttendanceBoard(),/로그인 계정과 실행 계정이 다릅니다/);
 });
-test('new spreadsheet-bound editor initializes a separate ledger without changing its container',()=>{
+test('installation uses the open spreadsheet and preserves unrelated tabs on repeat setup',()=>{
   let host;
   const f=context({standalone:true,quickInstall:true,beforeSetup(v){
     host=v.SpreadsheetApp.create();
-    host.insertSheet('Sheet1');
+    host.insertSheet('메모').data.push(['기존 내용']);
     v.SpreadsheetApp.getActiveSpreadsheet=()=>host;
+    v.SpreadsheetApp.create=()=>{throw Error('Unexpected second spreadsheet');};
   }});
-  assert.notEqual(host.getId(),f.book.getId());
-  assert.deepEqual(host.getSheets().map(s=>s.getName()),['Sheet1']);
+  assert.equal(host.getId(),f.book.getId());
+  assert.deepEqual(host.getSheetByName('메모').data,[['기존 내용']]);
   assert.equal(f.book.getSheetByName('MEMBERS').getLastRow(),2);
+  const other=f.book.copy();
+  f.api.SpreadsheetApp.getActiveSpreadsheet=()=>other;
+  assert.throws(()=>f.api.setupAttendanceBoard(),/다른 근태 원장/);
+  assert.equal(f.props.get('AB_BOOK'),host.getId());
 });
 test('permission, missing identity and Listing context stop initialization before creating data',()=>{
   const cases=[
+    [v=>{v.SpreadsheetApp.getActiveSpreadsheet=()=>null;},/확장 프로그램/],
     [v=>{v.ScriptApp.requireAllScopes=()=>{throw Error('authorization required');};},/authorization required/],
     [v=>{v.Session.getActiveUser=()=>({getEmail:()=>''});},/회사 계정 이메일/],
     [v=>{v.Session.getEffectiveUser=()=>({getEmail:()=>''});},/회사 계정 이메일/],
@@ -138,6 +151,43 @@ test('new setup is independent and records just the six time-event fields',()=>{
   assert.equal(v.punchStatus(day,'OUT',two.id).own,true);
   assert.equal(v.savePunch(kindId('OUT')).own,false);
   assert.equal(f.book.getSheetByName('EVENTS').data[0].length,15);
+});
+test('manager-only access, multiple working admins, and historical attendance after role changes',()=>{
+  const f=context({quickInstall:true}),v=f.api,b=f.book,sheet=b.getSheetByName('MEMBERS');
+  const d='2026-12-14',y='2026-12-13',month=d.slice(0,7),now=Date.parse(d+'T12:00:00+09:00');
+  v.Date=class extends Date{static now(){return now;}};
+  v.ScriptApp.getService=()=>({getUrl:()=>'https://app.invalid/exec'});
+  for(const [n,role] of [[2,'ADMIN'],[3,'ADMIN'],[4,'ADMIN'],[5,'ADMIN_ONLY'],[6,'WORKER']]){
+    sheet.data.push(['u'+n+'@corp.test','팀원'+n,'재직',role]);
+  }
+  v.policyEdited_({source:b,range:{getSheet:()=>sheet}});
+  const event=()=>d+'/IN/'+crypto.randomUUID(),state=()=>v.workerState();
+  let original;
+  for(const [i,row] of sheet.data.slice(1,5).entries()){
+    f.as(row[0]);assert.equal(state().owner,row[4]);assert(v.monthlyReport(month));
+    const result=v.savePunch({day:d,kind:'IN',owner:row[4],id:event()});
+    assert(result.ok);if(i===0)original=result.event;
+  }
+  const lead=sheet.data[5],leadId=lead[4],regular=sheet.data[6];
+  f.as(lead[0]);assert.equal(state().adminUrl,'https://app.invalid/exec?view=admin');
+  assert(!v.monthlyReport(month).rows.some(r=>r.member===leadId));
+  assert(!v.monthlyReport(month).members.some(r=>r.id===leadId));
+  assert.throws(()=>v.savePunch({day:d,kind:'IN',owner:leadId,id:event()}),/전용/);
+  assert.throws(()=>v.punchStatus(d,'IN',event(),leadId),/전용/);
+  assert.throws(()=>v.myScheduleNotices(),/전용/);assert.throws(()=>v.myScheduleMonth(month),/전용/);
+  assert.throws(()=>v.saveMySchedule({day:d,type:'연차',before:null}),/전용/);
+  const fix={day:d,member:original.member,kind:'IN',event:original.id,before:now,at:now-60000,reason:'시각 확인'};
+  assert(v.correctAttendance(fix));
+  assert.equal(b.getSheetByName('AUDIT_LOG').data.at(-1)[8],lead[0]);
+  assert.equal(v.eventsAt_(v.context_(true),d).IN,null);
+  f.as(regular[0]);assert.throws(()=>v.monthlyReport(month),/권한/);assert.throws(()=>v.correctAttendance(fix),/권한/);
+  f.as(lead[0]);lead[2]='퇴사';assert.throws(()=>v.monthlyReport(month),/권한/);assert.throws(state,/권한/);lead[2]='재직';
+  const old=b.getSheetByName('POLICY'),then=Date.parse(y+'T12:00:00+09:00');
+  old.data.push([y,then,JSON.stringify(v.settings_(b)),1,JSON.stringify([leadId,lead[5],lead[1],true,[y,leadId,'09:00','18:00','주말·공휴일 지원 근무','',''],2])]);
+  b.getSheetByName('EVENTS').data.push(['historic',leadId,y,'IN',then,then]);
+  const report=v.monthlyReport(month);
+  assert(report.rows.some(r=>r.member===leadId&&r.day===y&&r.arrive.original===then));
+  assert(!report.rows.some(r=>r.member===leadId&&r.day>=d));
 });
 test('legacy roster keeps history slots and duplicate display names are account-scoped',()=>{
   const f=context({beforeSetup(v,books,props){

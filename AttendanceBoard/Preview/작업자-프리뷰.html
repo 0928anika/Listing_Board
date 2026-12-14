@@ -78,6 +78,8 @@ button.primary[aria-busy=true]::before{content:"";width:13px;height:13px;margin-
   .record-body{padding:12px 19px 16px}
   .times{margin:4px 0 12px}.times dd{font-size:16px}
 }
+#punchCard[hidden],#openSchedule[hidden]{display:none}
+#adminLink{color:var(--ink);font-weight:650}
 </style><title>Attendance Board · 작업자 프리뷰</title><script>function numberOrNull_(v) {
   if(v===undefined||String(v).trim()==='')return null;
   const n=Number(v);return Number.isFinite(n)&&n>=0?n:null;
@@ -87,15 +89,16 @@ function minutes_(hh) {
   return Number(hh.slice(0,2))*60+Number(hh.slice(3));
 }
 function dayEnd_(day,settings) { return Date.parse(day+'T00:00:00+09:00')+(24+Number(settings.DAY_CUTOFF_HOUR))*3600000; }
+function tracksAttendance_(member){return member.active&&member.role!=='ADMIN_ONLY';}
 function reportDay_(m,day,arrive,leave,s,settings,now) {
   const weekday=(new Date(day+'T12:00:00Z').getUTCDay()||7);
   const weekdayOn=String(settings.DEFAULT_DAYS||'').split(',').map(x=>x.trim()).includes(String(weekday));
   const calendar=settings['HOLIDAYS_'+day.slice(0,4)],holiday=String(calendar||'').split(/[\s,]+/).includes(day.slice(5));
   const explicit=!!s&&s[4]!=='기본 일정',calendarPending=!explicit&&weekdayOn&&settings.HOLIDAY_CALENDAR==='KR'&&!calendar;
-  const normal=m.active&&weekdayOn&&!holiday&&!calendarPending;
+  const normal=weekdayOn&&!holiday&&!calendarPending;
   const absence=s?.[4]==='기본 일정'?'':String(s?.[4]||'').trim(),off=['휴무','휴가','연차','근무 대상 아님'].includes(absence);
   const invalid=s===false||(absence==='반차'&&(minutes_(s[2])===null||minutes_(s[3])===null));
-  const scheduled=m.active&&!off&&!invalid&&(explicit||normal);
+  const scheduled=tracksAttendance_(m)&&!off&&!invalid&&(explicit||normal);
   const start=minutes_(s&&s[2]||settings.DEFAULT_START),end=minutes_(s&&s[3]||settings.DEFAULT_END);
   const midnight=Date.parse(day+'T00:00:00+09:00');
   const from=start===null?null:midnight+start*60000+(start<Number(settings.DAY_CUTOFF_HOUR)*60?86400000:0);
@@ -188,6 +191,7 @@ window.google={script:{run:{withSuccessHandler(ok){return {withFailureHandler(fa
 </div></header>
 <main>
 <h1 class="section-title" id="name">안녕하세요</h1>
+<a id="adminLink" target="_top" hidden>관리자 근태부 열기</a>
 <article class="punch-card" id="punchCard" aria-label="출퇴근 기록">
   <div class="clock-face">
     <div class="clock-head" id="day">근무일 확인 중</div>
@@ -230,7 +234,7 @@ function formatClock(){
   if(el('elapsed').textContent!==elapsed)el('elapsed').textContent=elapsed;
 }
 function draw(){
-  if(!model)return;
+  if(!model||model.adminUrl)return;
   el('name').textContent=model.name+'님, 안녕하세요';el('day').textContent=workDateFormat.format(new Date(model.day+'T12:00:00+09:00'));
   el('in').textContent=stampTime(model.IN?.received);el('out').textContent=stampTime(model.OUT?.received);
   const phase=model.OUT?'done':model.closed?'closed':model.IN?'working':'ready';
@@ -250,7 +254,17 @@ async function refresh(){
   try{
     const m=await rpc('workerState');
     if(busy||gen!==generation)return;
-    el('retryState').hidden=true;model=m;offset=m.now-Date.now();el('msg').textContent='';
+    el('retryState').hidden=true;model=m;el('msg').textContent='';
+    const adminOnly=!!m.adminUrl;
+    el('punchCard').hidden=adminOnly;el('openSchedule').hidden=adminOnly;el('adminLink').hidden=!adminOnly;
+    if(adminOnly){
+      el('name').textContent=m.name+'님, 안녕하세요';el('adminLink').href=m.adminUrl;
+      el('punch').disabled=true;unresolved=null;remember(null);
+      if(el('scheduleDialog')?.open)el('scheduleDialog').close();
+      if(typeof scheduleWorkerReady==='function')scheduleWorkerReady();
+      return;
+    }
+    offset=m.now-Date.now();
     if(unresolved){
       if(m.owner!==unresolved.owner||m[unresolved.kind]||m.day!==unresolved.day){
         unresolved=null;remember(null);

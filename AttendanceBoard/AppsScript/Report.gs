@@ -34,8 +34,7 @@ function attendanceMonth_(ctx,month,own) {
   const rosterMap=new Map(ctx.roster.map(m=>[m.id,m]));
   for(const snapshot of snapshots.values())for(const m of snapshot.members.values())if(!rosterMap.has(m.id))rosterMap.set(m.id,m);
   const roster=own?[ctx.member]:[...rosterMap.values()];
-  return {month,days,today,revision,asOf:now,members:roster.map(m=>({id:m.id,name:m.name})),
-    rows:roster.flatMap(m=>Array.from({length:days},(_,index)=>{
+  const rows=roster.flatMap(m=>Array.from({length:days},(_,index)=>{
       const day=month+'-'+String(index+1).padStart(2,'0');
       const projected=day>=today,archive=!projected?snapshots.get(day):null,frozen=archive?.members.get(m.id);
       const member=frozen||m,raw=data.get(day+'/'+m.id)?.row||Array(12).fill('');
@@ -50,7 +49,7 @@ function attendanceMonth_(ctx,month,own) {
       const key=arrive?missingOutId_(arrive.id):'';
       const history=fixes.get(key)||[];
       const leave=rawLeave||(arrive&&manual?{id:key,t:manual,original:null,reason:history[history.length-1]?.reason||'',manual:true,history}:null);
-      if(!own&&!arrive&&!leave&&!member.active)return null;
+      if(!own&&!arrive&&!leave&&!tracksAttendance_(member))return null;
       const known=projected||!!frozen;
       const rules=projected?ctx.settings:(frozen?.settings||(frozen&&archive.settings)||{DAY_CUTOFF_HOUR:0});
       const schedule=projected?schedules.get(day+'/'+m.id):frozen?.schedule;
@@ -68,17 +67,19 @@ function attendanceMonth_(ctx,month,own) {
         r.notes=[r.notes,r.closedAt?'자동 마감 · 근무시간 미확정':'자동 마감 처리 대기 · 근무시간 미확정'].filter(Boolean).join(' · ');
       }
       return r;
-    }).filter(Boolean))};
+    }).filter(Boolean));
+  const visible=new Set(rows.map(row=>row.member));
+  return {month,days,today,revision,asOf:now,rows,members:roster.filter(m=>visible.has(m.id)).map(m=>({id:m.id,name:m.name}))};
 }
 function reportDay_(m,day,arrive,leave,s,settings,now) {
   const weekday=(new Date(day+'T12:00:00Z').getUTCDay()||7);
   const weekdayOn=String(settings.DEFAULT_DAYS||'').split(',').map(x=>x.trim()).includes(String(weekday));
   const calendar=settings['HOLIDAYS_'+day.slice(0,4)],holiday=String(calendar||'').split(/[\s,]+/).includes(day.slice(5));
   const explicit=!!s&&s[4]!=='기본 일정',calendarPending=!explicit&&weekdayOn&&settings.HOLIDAY_CALENDAR==='KR'&&!calendar;
-  const normal=m.active&&weekdayOn&&!holiday&&!calendarPending;
+  const normal=weekdayOn&&!holiday&&!calendarPending;
   const absence=s?.[4]==='기본 일정'?'':String(s?.[4]||'').trim(),off=['휴무','휴가','연차','근무 대상 아님'].includes(absence);
   const invalid=s===false||(absence==='반차'&&(minutes_(s[2])===null||minutes_(s[3])===null));
-  const scheduled=m.active&&!off&&!invalid&&(explicit||normal);
+  const scheduled=tracksAttendance_(m)&&!off&&!invalid&&(explicit||normal);
   const start=minutes_(s&&s[2]||settings.DEFAULT_START),end=minutes_(s&&s[3]||settings.DEFAULT_END);
   const midnight=Date.parse(day+'T00:00:00+09:00');
   const from=start===null?null:midnight+start*60000+(start<Number(settings.DAY_CUTOFF_HOUR)*60?86400000:0);

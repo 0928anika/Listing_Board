@@ -18,7 +18,7 @@ function captureDayPolicy_(book){
     const settings=settings_(book),now=Date.now(),day=today_(now,settings);
     const rules=JSON.stringify(dayRules_(settings,day));
     const schedules=closeSchedules_(book,day),members=roster_(book);
-    const cells=members.map(m=>JSON.stringify([m.id,m.slot,m.name,m.active,schedules.get(m.id)??null,2]));
+    const cells=members.map(m=>JSON.stringify([m.id,m.slot,m.name,tracksAttendance_(m),schedules.get(m.id)??null,2]));
     const sheet=book.getSheetByName('POLICY');
     if(!sheet||PropertiesService.getScriptProperties().getProperty('AB_FIXED_LEDGER')!==book.getId())return;
     const width=4+cells.length;

@@ -69,15 +69,16 @@ function minutes_(hh) {
   return Number(hh.slice(0,2))*60+Number(hh.slice(3));
 }
 function dayEnd_(day,settings) { return Date.parse(day+'T00:00:00+09:00')+(24+Number(settings.DAY_CUTOFF_HOUR))*3600000; }
+function tracksAttendance_(member){return member.active&&member.role!=='ADMIN_ONLY';}
 function reportDay_(m,day,arrive,leave,s,settings,now) {
   const weekday=(new Date(day+'T12:00:00Z').getUTCDay()||7);
   const weekdayOn=String(settings.DEFAULT_DAYS||'').split(',').map(x=>x.trim()).includes(String(weekday));
   const calendar=settings['HOLIDAYS_'+day.slice(0,4)],holiday=String(calendar||'').split(/[\s,]+/).includes(day.slice(5));
   const explicit=!!s&&s[4]!=='기본 일정',calendarPending=!explicit&&weekdayOn&&settings.HOLIDAY_CALENDAR==='KR'&&!calendar;
-  const normal=m.active&&weekdayOn&&!holiday&&!calendarPending;
+  const normal=weekdayOn&&!holiday&&!calendarPending;
   const absence=s?.[4]==='기본 일정'?'':String(s?.[4]||'').trim(),off=['휴무','휴가','연차','근무 대상 아님'].includes(absence);
   const invalid=s===false||(absence==='반차'&&(minutes_(s[2])===null||minutes_(s[3])===null));
-  const scheduled=m.active&&!off&&!invalid&&(explicit||normal);
+  const scheduled=tracksAttendance_(m)&&!off&&!invalid&&(explicit||normal);
   const start=minutes_(s&&s[2]||settings.DEFAULT_START),end=minutes_(s&&s[3]||settings.DEFAULT_END);
   const midnight=Date.parse(day+'T00:00:00+09:00');
   const from=start===null?null:midnight+start*60000+(start<Number(settings.DAY_CUTOFF_HOUR)*60?86400000:0);

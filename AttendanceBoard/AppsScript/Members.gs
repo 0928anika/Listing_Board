@@ -18,6 +18,7 @@ function migrateMembers_(book){
   SpreadsheetApp.flush();
 }
 function validMemberEmail_(value){return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);}
+function tracksAttendance_(member){return member.active&&member.role!=='ADMIN_ONLY';}
 function roster_(book,source){
   const rows=source||records_(book,'MEMBERS');
   const members=[],ids=new Set(),slots=new Set();
@@ -34,7 +35,7 @@ function roster_(book,source){
   return members;
 }
 // Run under the Attendance write lock, only on installation or roster edits.
-function prepareMembers_(book,installStatusDropdown=false){
+function prepareMembers_(book,installDropdowns=false){
   const sheet=book.getSheetByName('MEMBERS'),rows=records_(book,'MEMBERS');
   const props=PropertiesService.getScriptProperties();
   let highest=Math.max(Number(props.getProperty('AB_MEMBER_SLOT_MAX')||0),...rows.map(r=>Number(r[5])||0));
@@ -68,11 +69,13 @@ function prepareMembers_(book,installStatusDropdown=false){
     if(status===''||status==='TRUE')requests.push(rowUpdate_(sheet,i+2,3,['재직']));
     if(status==='FALSE')requests.push(rowUpdate_(sheet,i+2,3,['퇴사']));
   }
-  if(installStatusDropdown){
-    requests.push({setDataValidation:{
-      range:{sheetId:sheet.getSheetId(),startRowIndex:1,startColumnIndex:2,endColumnIndex:3},
-      rule:{condition:{type:'ONE_OF_LIST',values:[{userEnteredValue:'재직'},{userEnteredValue:'퇴사'}]},strict:true,showCustomUi:true}
-    }});
+  if(installDropdowns){
+    for(const [col,options] of [[2,['재직','퇴사']],[3,['WORKER','ADMIN','ADMIN_ONLY']]]){
+      requests.push({setDataValidation:{
+        range:{sheetId:sheet.getSheetId(),startRowIndex:1,startColumnIndex:col,endColumnIndex:col+1},
+        rule:{condition:{type:'ONE_OF_LIST',values:options.map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true}
+      }});
+    }
   }
   // Reserve numbers before writing so a failed or interrupted edit never reuses an old slot.
   props.setProperty('AB_MEMBER_SLOT_MAX',String(highest));

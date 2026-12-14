@@ -68,16 +68,19 @@ function setupAttendanceBoard_() {
   const effective=String(Session.getEffectiveUser().getEmail()||'').trim().toLowerCase();
   if(!email || !effective) throw Error('회사 계정 이메일을 확인할 수 없습니다. appsscript.json 적용과 이메일 권한 승인을 확인한 뒤 편집기에서 다시 실행하세요.');
   if(email!==effective) throw Error('로그인 계정과 실행 계정이 다릅니다. 설치할 회사 계정으로 Apps Script 편집기를 열어 실행하세요.');
-  // Setup uses AB_BOOK for data. A spreadsheet-bound editor can run it too.
   const p=PropertiesService.getScriptProperties(),review=p.getProperty('AB_REVIEW_PARENT');
-  const host=SpreadsheetApp.getActiveSpreadsheet(),testHost=!!review&&host?.getId?.()===review;
-  if(review&&!testHost)throw Error('지정한 Attendance 시트에서 실행하세요.');
-  if(typeof setWorkSessionState==='function' || (!testHost&&isListingBook_(host)))
+  const host=SpreadsheetApp.getActiveSpreadsheet();
+  if(review&&host?.getId?.()!==review)throw Error('지정한 Attendance 시트에서 실행하세요.');
+  if(typeof setWorkSessionState==='function' || isListingBook_(host))
     throw Error('Listing Board 프로젝트가 감지되었습니다. Attendance용 프로젝트에서 실행하세요.');
   return withWrite_(function() {
     const id=p.getProperty('AB_BOOK');
-    const book=id?SpreadsheetApp.openById(id):testHost?attendanceReviewLedger_(host):SpreadsheetApp.create('Attendance Board');
+    if(host&&id&&host.getId()!==id)throw Error('이 프로젝트는 다른 근태 원장에 연결되어 있습니다. 기록이 있는 원장의 확장 프로그램 → Apps Script에서 설치하세요.');
+    if(!host&&!id)throw Error('근태를 기록할 스프레드시트에서 확장 프로그램 → Apps Script를 열고 실행하세요.');
+    const book=host||SpreadsheetApp.openById(id);
     if(id && isListingBook_(book)) throw Error('AB_BOOK이 Listing Board를 가리킵니다. 근태 파일 연결을 확인하세요.');
+    const tabs=book.getSheets();
+    if(tabs.length===1&&!tabs[0].getLastRow()&&['Sheet1','시트1'].includes(tabs[0].getName()))tabs[0].setName('MEMBERS');
     if(!id)p.setProperty('AB_BOOK',book.getId());
     if(!p.getProperty('AB_DOMAIN'))p.setProperty('AB_DOMAIN',email.split('@')[1]);
     book.setSpreadsheetTimeZone(AB_ZONE);
@@ -142,7 +145,7 @@ function records_(book,name) {
 }
 function enabled_(v){return String(v).trim().toUpperCase()==='TRUE';}
 function settings_(book) { return Object.fromEntries(records_(book,'SETTINGS').map(r=>[r[0],r[1]])); }
-function context_(admin) {
+function context_(admin,allowAdminLanding=false) {
   const email=String(Session.getActiveUser().getEmail()||'').trim().toLowerCase();
   if(!email) throw Error('사내 Google 계정 식별이 필요합니다.');
   const p=PropertiesService.getScriptProperties().getProperties(), id=p.AB_BOOK;
@@ -152,7 +155,8 @@ function context_(admin) {
   const [header,...rows]=values[0].values||[];
   if(header?.join('|')!==AB_SCHEMAS.MEMBERS.join('|'))throw Error('관리자가 setupAttendanceBoard를 실행해 작업자 목록을 준비해 주세요.');
   const book=SpreadsheetApp.openById(id),roster=roster_(book,rows),matched=roster.filter(m=>m.email===email),member=matched.length===1&&matched[0].active?matched[0]:null;
-  if(!member || (admin&&member.role!=='ADMIN')) throw Error('이 화면의 접근 권한이 없습니다.');
+  if(!member || (admin&&!['ADMIN','ADMIN_ONLY'].includes(member.role)))throw Error('이 화면의 접근 권한이 없습니다.');
+  if(!admin&&!allowAdminLanding&&member.role==='ADMIN_ONLY')throw Error('관리 전용 계정입니다. 관리자 근태부를 이용하세요.');
   return {book:book,roster:roster,member:member,settings:Object.fromEntries((values[1].values||[]).map(r=>[r[0],r[1]||''])),paused:p.AB_PAUSED==='1'};
 }
 function pauseAttendanceWrites_(){context_(true);return withWrite_(()=>PropertiesService.getScriptProperties().setProperty('AB_PAUSED','1'));}

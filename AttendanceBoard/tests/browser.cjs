@@ -5,7 +5,7 @@ const app=path.join(__dirname,'../AppsScript'),read=n=>fs.readFileSync(path.join
 const template=n=>read(n).replace(/<\?!= part_\('(\w+)'\) \?>/g,(_,f)=>read(f));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function wait(fn,limit=3000){const t=performance.now();while(!fn()){if(performance.now()-t>limit)throw Error('UI wait timeout');await sleep(2);}}
-function runner({kind='IN',lost=false,saveMs=10,failFirstRead=false}={}){
+function runner({kind='IN',lost=false,saveMs=10,failFirstRead=false,adminOnly=false}={}){
   const calls=[],outbound=[];
   let committed=null;
   const now=Date.now(),day=new Date(now+32400000).toISOString().slice(0,10);
@@ -20,7 +20,7 @@ function runner({kind='IN',lost=false,saveMs=10,failFirstRead=false}={}){
       calls.push(name);
       if(name==='workerState'){
         if(failFirstRead){failFirstRead=false;return queueMicrotask(()=>fail(Error('offline')));}
-        return queueMicrotask(()=>ok(model()));
+        return queueMicrotask(()=>ok(adminOnly?{name:'관리자',adminUrl:'https://app.invalid/exec?view=admin',canSchedule:false}:model()));
       }
       if(name==='punchStatus')return queueMicrotask(()=>ok({ok:!!committed,own:true,event:committed}));
       if(name!=='savePunch')return fail(Error('Unexpected RPC '+name));
@@ -59,6 +59,13 @@ async function scenario(options={}){
   }finally{r.dom.window.close();}
 }
 (async()=>{
+  const manager=runner({adminOnly:true});
+  try{
+    await wait(()=>!manager.field('adminLink').hidden);
+    assert.equal(manager.field('adminLink').href,'https://app.invalid/exec?view=admin');
+    assert(manager.field('punchCard').hidden&&manager.field('openSchedule').hidden&&manager.field('punch').disabled);
+    assert.deepEqual(manager.calls,['workerState']);
+  }finally{manager.dom.window.close();}
   for(const options of [{},{failFirstRead:true},{kind:'OUT'},{lost:true},{close:true}])await scenario(options);
   await Promise.all(Array.from({length:40},(_,i)=>scenario({kind:i%2?'OUT':'IN'})));
   for(const name of fs.readdirSync(app).filter(n=>/\.(gs|html)$/.test(n))){

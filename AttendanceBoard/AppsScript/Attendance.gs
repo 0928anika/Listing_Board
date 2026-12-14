@@ -31,7 +31,9 @@ function writeEvent_(state,event) {
   return parseEvent_(values,{id:event.member},event.day,event.kind);
 }
 function workerState(){
-  const ctx=context_(false),now=Date.now(),view=workerDay_(ctx,now),day=view.day,s=view.state;
+  const ctx=context_(false,true);
+  if(ctx.member.role==='ADMIN_ONLY')return {name:ctx.member.name,adminUrl:ScriptApp.getService().getUrl()+'?view=admin',canSchedule:false};
+  const now=Date.now(),view=workerDay_(ctx,now),day=view.day,s=view.state;
   const closeBase=baseClose_(day,ctx.settings);
   return {name:ctx.member.name,owner:ctx.member.id,canSchedule:true,day:day,now:now,paused:ctx.paused,until:view.until,closeBase:Number.isFinite(closeBase)?closeBase:null,closed:view.closed,IN:s.IN,OUT:s.OUT};
 }

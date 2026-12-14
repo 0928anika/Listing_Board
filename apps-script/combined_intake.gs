@@ -71,7 +71,7 @@ function applyNodeACodeConfigUpdate() {
 function ensureRequestIntakeMetadataColumnsV2_() {
   const sheet = getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS);
   const headers = getHeaderMap_(sheet);
-  ['Source','A코드','원본 요청 파일','자료 준비 상태','크롤링 필요','크롤링 단계','크롤링 결과 파일','크롤링 작업자','크롤링 완료일','Submission ID','Submission File Name','모델컷 가능','옵션 위임'].forEach(function(name) {
+  ['Source','A코드','원본 요청 파일','자료 준비 상태','크롤링 필요','크롤링 단계','크롤링 결과 파일','크롤링 작업자','크롤링 완료일','Submission ID','Submission File Name','모델컷 가능','옵션 위임','Store'].forEach(function(name) {
     if (headers[name]) return;
     const column = sheet.getLastColumn() + 1;
     if (column > sheet.getMaxColumns()) sheet.insertColumnsAfter(column - 1, 1);
@@ -291,6 +291,8 @@ function submitCombinedListingRequest(payload) {
   if (!payload) throw new Error('입력 데이터가 없습니다.');
   const requester = String(payload.requester || '').trim();
   const brand = String(payload.brand || '').trim();
+  const store = typeof payload.store === 'string' ? payload.store.trim() : '';
+  if (!store) throw new Error('스토어명을 입력해 주세요.');
   const priority = String(payload.priority || '').trim() || 'NORMAL';
   const notes = String(payload.notes || '').trim();
   const requestType = String(payload.requestType || '');
@@ -338,7 +340,7 @@ function submitCombinedListingRequest(payload) {
     if(priorSubmission.state!=='FAILED')return priorSubmission;
     const metadataHeaders = ensureRequestIntakeMetadataColumnsV2_();
     const createdRequest = createRequest({
-      requester: requester, brand: brand, priority: priority, assignee: '',
+      requester: requester, brand: brand, store: store, priority: priority, assignee: '',
       node: node, requestType: requestType, totalVi: crawlRequired ? 0 : items.length, notes: notes,
       submissionId:submissionId,submissionFileName:'',source:source,aCode:aCode,
       modelCutAllowed:isTwoPOnly?'':payload.modelCutAllowed,optionDelegated:isTwoPOnly?'':payload.optionDelegated,

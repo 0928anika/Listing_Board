@@ -20,7 +20,8 @@ function getMyWorkSidebarLight(payload){
     // Numeric progress and button readiness derive from this same Task snapshot.
     const crawlMine=r.crawlRequired&&r.crawlAssignee===b.worker&&r.crawlStage!=='CRAWL_COMPLETED';
     if(!active.has(id)&&!crawlMine&&!(w.assigned3P||w.assigned2P))membershipChanged=true;
-    cards.push({requestId:id,status:r.status,barcodeProvided:r.barcodeProvided,assigned3P:w.assigned3P||0,done3P:w.done3P||0,assigned2P:w.assigned2P||0,done2P:w.done2P||0,totalVi:m.total,completed3P:m.done3,completed2P:m.done2,progressPending:false});
+    cards.push({requestId:id,brand:r.brand,store:r.store,modelCutAllowed:r.modelCutAllowed,optionDelegated:r.optionDelegated,
+      status:r.status,barcodeProvided:r.barcodeProvided,assigned3P:w.assigned3P||0,done3P:w.done3P||0,assigned2P:w.assigned2P||0,done2P:w.done2P||0,totalVi:m.total,completed3P:m.done3,completed2P:m.done2,progressPending:false});
   });
   if(membershipChanged)return {mode:'reload',worker:b.worker};
   return {mode:'light',worker:b.worker,revision:b.revision,requests:cards,workSessions:b.sessions,updatedAt:Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyy-MM-dd HH:mm:ss')};

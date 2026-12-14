@@ -4,7 +4,10 @@ function createRequest(requestData) {
 return withOpsDocumentLock_(function(){
 
   const sheet = getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS);
-  const headers = getHeaderMap_(sheet);
+  const store = typeof requestData.store === 'string' ? requestData.store.trim() : '';
+  if (!store) throw new Error('스토어명을 입력해 주세요.');
+  let headers = getHeaderMap_(sheet);
+  if (!headers.Store) headers = ensureRequestIntakeMetadataColumnsV2_();
   const requestedAt = new Date();
   const requestId = createRequestId_(sheet, headers['Request ID']);
   const row = new Array(sheet.getLastColumn()).fill('');
@@ -16,6 +19,8 @@ return withOpsDocumentLock_(function(){
   put_('Request ID', requestId);
   put_('Node', requestData.node || '');
   put_('Brand', requestData.brand || '');
+  // Store names are literal text, including leading zeros and formula-like names.
+  put_('Store', /^[=']/.test(store) ? "'" + store : store);
   put_('Requestor', requestData.requester || requestData.requestor || '');
   put_('Request Type', requestData.requestType || '3P Listing');
   put_('Priority', requestData.priority || 'NORMAL');
@@ -41,6 +46,7 @@ return withOpsDocumentLock_(function(){
   const targetRow = findFirstEmptyRequestRow_(sheet, headers['Request ID']);
   if(!headers.Status)throw Error("REQUESTS Status 헤더가 없습니다.");
   if(targetRow>sheet.getMaxRows())sheet.insertRowsAfter(sheet.getMaxRows(),targetRow-sheet.getMaxRows());
+  sheet.getRange(targetRow, headers.Store).setNumberFormat('@');
   applyRequestStatusRange_(sheet,targetRow,headers.Status,1);
   sheet.getRange(targetRow, 1, 1, row.length).setValues([row]);
   logActivity_(requestId, 'REQUEST_CREATED', '', JSON.stringify(row));

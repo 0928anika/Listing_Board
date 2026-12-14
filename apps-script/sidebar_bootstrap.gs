@@ -11,7 +11,9 @@ function sidebarBootstrapContext_(requestedWorker) {
 function sidebarCardShell_(record,h) {
   function v(name){return opsValue_(record.values,h,name);}
   const originalFileUrl=String(v('원본 요청 파일')||'');
-  return {requestId:String(v('Request ID')),requestType:String(v('Request Type')||'3P Listing'),status:normalizeRequestStatusV2_(v('Status'))||APP_CONFIG.STATUS.TO_DO,requestor:String(v('Requestor')),brand:String(v('Brand')),node:String(v('Node')),aCode:String(v('A코드')),source:String(v('Source')),priority:String(v('Priority')),assignee:String(v('Active Assignees')),
+  return {requestId:String(v('Request ID')),requestType:String(v('Request Type')||'3P Listing'),status:normalizeRequestStatusV2_(v('Status'))||APP_CONFIG.STATUS.TO_DO,requestor:String(v('Requestor')),brand:String(v('Brand')),store:String(v('Store')).trim(),
+    modelCutAllowed:String(v('모델컷 가능')||''),optionDelegated:String(v('옵션 위임')||''),
+    node:String(v('Node')),aCode:String(v('A코드')),source:String(v('Source')),priority:String(v('Priority')),assignee:String(v('Active Assignees')),
     totalVi:Number(v('Total VI'))||0,completed3P:Number(v('3P Completed VI'))||0,completed2P:Number(v('2P Completed VI'))||0,
     assigned3P:null,done3P:null,assigned2P:null,done2P:null,progressPending:true,detailsPending:true,notes:'',originalFileUrl:/^https?:\/\//i.test(originalFileUrl)?originalFileUrl:'',taskViewUrls:{threeP:'',twoP:''},
     barcodeProvided:normalizeBarcodeProvidedV1_(v('Barcode Provided')),crawlRequired:v('크롤링 필요')===true,crawlStage:String(v('크롤링 단계')),crawlAssignee:String(v('크롤링 작업자')),preparationStatus:String(v('자료 준비 상태'))};

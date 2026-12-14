@@ -647,7 +647,7 @@ function getMyWorkSidebarData(forceRefresh) {
   if (workers.indexOf(worker) < 0) worker = '';
   const revision = getMyWorkSidebarRevision();
   const cache = CacheService.getDocumentCache();
-  const cacheKey = 'MY_WORK_V8_' + (worker || 'NONE') + '_' + revision;
+  const cacheKey = 'MY_WORK_V9_' + (worker || 'NONE') + '_' + revision;
   const cached = forceRefresh ? null : cache.get(cacheKey);
   if (cached) return JSON.parse(cached);
   const requestSheet = getRequiredSheet_(APP_CONFIG.SHEETS.REQUESTS);
@@ -717,7 +717,9 @@ function getMyWorkSidebarData(forceRefresh) {
     const done2 = Number(value_(row, '2P Completed VI')) || 0;
     return {
       requestId:requestId, requestor:String(value_(row, 'Requestor') || ''),
-      brand:String(value_(row, 'Brand') || ''), node:String(value_(row, 'Node') || ''),
+      brand:String(value_(row, 'Brand') || ''), store:String(value_(row, 'Store')).trim(),
+      modelCutAllowed:String(value_(row,'모델컷 가능')||''), optionDelegated:String(value_(row,'옵션 위임')||''),
+      node:String(value_(row, 'Node') || ''),
       aCode:String(value_(row, 'A코드') || ''), requestType:String(value_(row, 'Request Type') || '3P Listing'),
       source:String(value_(row, 'Source') || ''), notes:String(value_(row, 'Requestor Notes') || ''),
       priority:String(value_(row, 'Priority') || 'NORMAL'), status:normalizeRequestStatusV2_(value_(row, 'Status')) || APP_CONFIG.STATUS.TO_DO,

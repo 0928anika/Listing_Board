@@ -32,6 +32,7 @@ function onOpen() {
     .addItem('권한 관리', 'showDashboardAccessManagement')
     .addItem('선택 REQ 재계산', 'recalculateSelectedRequest')
     .addItem('재계산 대기·오류 확인', 'showRequestReconcileDiagnostics')
+    .addItem('REQ 필터뷰 범위 일괄 복구', 'repairRequestTaskFilterRanges')
     .addSeparator()
     .addItem('원본 파일 저장 위치 설정', 'configureOriginalRequestFolderV2')
     .addSeparator()

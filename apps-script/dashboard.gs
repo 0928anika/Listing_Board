@@ -307,14 +307,68 @@ function clearTaskRequestFilter() {
 // Execution-local only: never persists metadata across user actions.
 var FILTER_VIEW_REFRESH_CONTEXT_ = null;
 const FILTER_VIEW_ROW_CHUNK_=1000;
+const TASK_FILTER_VIEW_RANGE_FIELDS_='sheets(properties(sheetId),filterViews(filterViewId,title,range))';
+
+function taskFilterViewsFromMetadata_(metadata,sheetId) {
+  const sheet=(metadata.sheets||[]).find(function(entry){
+    return entry.properties&&Number(entry.properties.sheetId||0)===sheetId;
+  });
+  if(!sheet)throw Error('Task 시트의 필터 보기를 조회하지 못했습니다. 시트 ID: '+sheetId);
+  return sheet.filterViews||(sheet.filterViews=[]);
+}
+
+function taskFilterRangeChanges_(views,sheetId) {
+  return views.filter(function(view){
+    return /^(?:\[auto\]\s+)?REQ-\d+$/i.test(String(view.title||'').trim())&&
+      view.range&&view.range.endRowIndex!=null;
+  }).map(function(view){
+    const range=Object.assign({},view.range,{sheetId:sheetId});
+    // An open end covers any rows appended after this update.
+    delete range.endRowIndex;
+    return {view:view,range:range};
+  });
+}
+
+function writeTaskFilterRangeChanges_(spreadsheetId,changes) {
+  for(let start=0;start<changes.length;start+=100){
+    const batch=changes.slice(start,start+100);
+    const requests=batch.map(function(change){
+      return {updateFilterView:{filter:{filterViewId:change.view.filterViewId,range:change.range},fields:'range'}};
+    });
+    Sheets.Spreadsheets.batchUpdate({requests:requests},spreadsheetId);
+    batch.forEach(function(change){change.view.range=change.range;});
+  }
+}
+
+function repairRequestTaskFilterRanges() {
+  assertDashboardAdmin_();
+  const result=withOpsDocumentLock_(function(){
+    const ss=SpreadsheetApp.getActiveSpreadsheet(),spreadsheetId=ss.getId();
+    const names=[APP_CONFIG.SHEETS.TASKS,APP_CONFIG.SHEETS.CRAWL_TASKS,APP_CONFIG.SHEETS.TASKS_2P];
+    const sheets=names.map(getRequiredSheet_);
+    const metadata=Sheets.Spreadsheets.get(spreadsheetId,{fields:TASK_FILTER_VIEW_RANGE_FIELDS_});
+    const changes=[];
+    const counts=sheets.map(function(sheet,index){
+      const sheetId=sheet.getSheetId();
+      const updates=taskFilterRangeChanges_(taskFilterViewsFromMetadata_(metadata,sheetId),sheetId);
+      Array.prototype.push.apply(changes,updates);
+      return {sheet:names[index],updated:updates.length};
+    });
+    writeTaskFilterRangeChanges_(spreadsheetId,changes);
+    return {updated:changes.length,sheets:counts};
+  });
+  const lines=result.sheets.map(function(item){
+    return item.sheet+' · '+item.updated+'개 갱신';
+  });
+  SpreadsheetApp.getUi().alert('REQ 필터뷰 범위 갱신 '+result.updated+'개\n'+lines.join('\n'));
+  return result;
+}
+
 function ensureTaskFilterCapacity_(taskSheet,requiredLastRow){
   const current=taskSheet.getMaxRows();if(requiredLastRow<=current-100)return false;
   const target=Math.ceil((requiredLastRow+500)/FILTER_VIEW_ROW_CHUNK_)*FILTER_VIEW_ROW_CHUNK_;
   taskSheet.insertRowsAfter(current,target-current);
-  const ss=SpreadsheetApp.getActiveSpreadsheet(),meta=Sheets.Spreadsheets.get(ss.getId(),{fields:'sheets(properties(sheetId),filterViews(filterViewId,title,range))'}),entry=(meta.sheets||[]).find(function(s){return s.properties&&s.properties.sheetId===taskSheet.getSheetId();}),requests=[];
-  ((entry&&entry.filterViews)||[]).forEach(function(view){if(String(view.title||'').indexOf('[AUTO] ')!==0)return;const range=Object.assign({},view.range||{});range.endRowIndex=target;requests.push({updateFilterView:{filter:{filterViewId:view.filterViewId,range:range},fields:'range'}});});
-  if(requests.length)Sheets.Spreadsheets.batchUpdate({requests:requests},ss.getId());
-  FILTER_VIEW_REFRESH_CONTEXT_=null;return true;
+  return true;
 }
 function withFilterViewRefreshContext_(fn) {
   if(FILTER_VIEW_REFRESH_CONTEXT_)return fn();
@@ -334,21 +388,14 @@ function ensureRequestFilterViews_(requestIds, taskSheet) {
   const ss=SpreadsheetApp.getActiveSpreadsheet(),spreadsheetId=ss.getId(),sheetId=taskSheet.getSheetId();
   const context=FILTER_VIEW_REFRESH_CONTEXT_||{metadata:null};
   if(!context.metadata)context.metadata=Sheets.Spreadsheets.get(spreadsheetId,{fields:'sheets(properties(sheetId),filterViews(filterViewId,title,range,criteria,filterSpecs))'});
-  const sheets=context.metadata.sheets||(context.metadata.sheets=[]);
-  let target=sheets.find(function(s){return s.properties&&s.properties.sheetId===sheetId;});
-  if(!target){target={properties:{sheetId:sheetId},filterViews:[]};sheets.push(target);}
-  const views=target.filterViews||(target.filterViews=[]),existing={},byRequest={};
+  const views=taskFilterViewsFromMetadata_(context.metadata,sheetId),existing={},byRequest={};
   views.forEach(function(v){if(String(v.title||'').indexOf('[AUTO] ')===0){const id=v.title.substring(7);existing[id]=v.filterViewId;byRequest[id]=v;}});
-  const migrationKey='AUTO_FILTER_MAX_ROWS_V2_'+sheetId,props=PropertiesService.getDocumentProperties();
-  if(props.getProperty(migrationKey)!=='DONE'){
-    const maxRows=taskSheet.getMaxRows(),updates=views.filter(function(v){return String(v.title||'').indexOf('[AUTO] ')===0&&(!v.range||v.range.endRowIndex!==maxRows);}).map(function(v){const range=Object.assign({},v.range||{sheetId:sheetId,startRowIndex:0,startColumnIndex:0,endColumnIndex:taskSheet.getLastColumn()});range.endRowIndex=maxRows;v.range=range;return {updateFilterView:{filter:{filterViewId:v.filterViewId,range:range},fields:'range'}};});
-    if(updates.length)Sheets.Spreadsheets.batchUpdate({requests:updates},spreadsheetId);props.setProperty(migrationKey,'DONE');
-  }
   const ids=Array.from(new Set(requestIds.filter(Boolean))),pending=[];
-  const endRow=Math.max(taskSheet.getMaxRows(),2),endCol=taskSheet.getLastColumn();
+  const endCol=taskSheet.getLastColumn();
+  writeTaskFilterRangeChanges_(spreadsheetId,taskFilterRangeChanges_(views,sheetId));
   ids.forEach(function(id){
     const condition={type:'TEXT_EQ',values:[{userEnteredValue:id}]};
-    const filter={title:'[AUTO] '+id,range:{sheetId:sheetId,startRowIndex:0,endRowIndex:endRow,startColumnIndex:0,endColumnIndex:endCol},criteria:{0:{condition:condition}},filterSpecs:[{columnIndex:0,filterCriteria:{condition:condition}}]};
+    const filter={title:'[AUTO] '+id,range:{sheetId:sheetId,startRowIndex:0,startColumnIndex:0,endColumnIndex:endCol},criteria:{0:{condition:condition}},filterSpecs:[{columnIndex:0,filterCriteria:{condition:condition}}]};
     const old=byRequest[id];
     if(old&&filterViewOwnedFields_(old)===filterViewOwnedFields_(filter))return;
     if(old)filter.filterViewId=old.filterViewId;

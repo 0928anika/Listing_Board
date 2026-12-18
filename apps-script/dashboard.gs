@@ -1,8 +1,10 @@
 // 기존 호출 호환용 전체 갱신 진입점임.
 // Kanban/Dashboard 팝업은 원본 데이터를 직접 읽으므로 Request ID 링크만 갱신함.
 function refreshAllViews() {
-  return withFilterViewRefreshContext_(function(){
-    return refreshRequestIdLinks_();
+  return withOpsDocumentLock_(function(){
+    return withFilterViewRefreshContext_(function(){
+      return refreshRequestIdLinks_();
+    });
   });
 }
 
@@ -317,27 +319,56 @@ function taskFilterViewsFromMetadata_(metadata,sheetId) {
   return sheet.filterViews||(sheet.filterViews=[]);
 }
 
-function taskFilterRangeChanges_(views,sheetId) {
+function taskFilterRangeChanges_(views,sheetId,endRow) {
   return views.filter(function(view){
     return /^(?:\[auto\]\s+)?REQ-\d+$/i.test(String(view.title||'').trim())&&
-      view.range&&view.range.endRowIndex!=null;
+      view.range&&view.range.endRowIndex!=null&&view.range.endRowIndex<endRow;
   }).map(function(view){
-    const range=Object.assign({},view.range,{sheetId:sheetId});
-    // An open end covers any rows appended after this update.
-    delete range.endRowIndex;
-    return {view:view,range:range};
+    return {view:view,range:Object.assign({},view.range,{sheetId:sheetId,endRowIndex:endRow})};
   });
 }
 
 function writeTaskFilterRangeChanges_(spreadsheetId,changes) {
-  for(let start=0;start<changes.length;start+=100){
-    const batch=changes.slice(start,start+100);
+  const updated=[],failed=[];
+  let recoveryCalls=0,stopMessage='';
+  function write(batch,recovery) {
+    if(recovery)recoveryCalls++;
     const requests=batch.map(function(change){
       return {updateFilterView:{filter:{filterViewId:change.view.filterViewId,range:change.range},fields:'range'}};
     });
-    Sheets.Spreadsheets.batchUpdate({requests:requests},spreadsheetId);
-    batch.forEach(function(change){change.view.range=change.range;});
+    try{
+      Sheets.Spreadsheets.batchUpdate({requests:requests},spreadsheetId);
+      batch.forEach(function(change){change.view.range=change.range;updated.push(change);});
+    }catch(error){
+      const message=String(error.message||error);
+      if(/quota exceeded|rate limit|too many requests/i.test(message))stopMessage=message;
+      if(recoveryCalls<12){
+        const transient=/internal error|backend error|service unavailable/i.test(message);
+        if(batch.length>1&&(transient||/invalid requests?\[/i.test(message))){
+          const middle=Math.ceil(batch.length/2);
+          Utilities.sleep(350);
+          write(batch.slice(0,middle),true);
+          write(batch.slice(middle),true);
+          return;
+        }
+        if(batch.length===1&&!recovery&&transient){
+          Utilities.sleep(700);
+          write(batch,true);
+          return;
+        }
+      }
+      batch.forEach(function(change){failed.push({change:change,message:message});});
+    }
   }
+  for(let start=0;start<changes.length;start+=25){
+    if(stopMessage||recoveryCalls>=12){
+      const message=stopMessage||'Sheets 오류가 반복되어 이번 실행에서 보류했습니다.';
+      changes.slice(start).forEach(function(change){failed.push({change:change,message:message});});
+      break;
+    }
+    write(changes.slice(start,start+25),false);
+  }
+  return {updated:updated,failed:failed};
 }
 
 function repairRequestTaskFilterRanges() {
@@ -348,18 +379,28 @@ function repairRequestTaskFilterRanges() {
     const sheets=names.map(getRequiredSheet_);
     const metadata=Sheets.Spreadsheets.get(spreadsheetId,{fields:TASK_FILTER_VIEW_RANGE_FIELDS_});
     const changes=[];
-    const counts=sheets.map(function(sheet,index){
-      const sheetId=sheet.getSheetId();
-      const updates=taskFilterRangeChanges_(taskFilterViewsFromMetadata_(metadata,sheetId),sheetId);
-      Array.prototype.push.apply(changes,updates);
-      return {sheet:names[index],updated:updates.length};
+    const counts={};
+    sheets.forEach(function(sheet,index){
+      const sheetId=sheet.getSheetId(),endRow=sheet.getMaxRows();
+      counts[sheetId]={sheet:names[index],updated:0,failed:0};
+      Array.prototype.push.apply(changes,taskFilterRangeChanges_(taskFilterViewsFromMetadata_(metadata,sheetId),sheetId,endRow));
     });
-    writeTaskFilterRangeChanges_(spreadsheetId,changes);
-    return {updated:changes.length,sheets:counts};
+    const saved=writeTaskFilterRangeChanges_(spreadsheetId,changes);
+    saved.updated.forEach(function(change){counts[change.range.sheetId].updated++;});
+    const failed=saved.failed.map(function(item){
+      const count=counts[item.change.range.sheetId];
+      count.failed++;
+      return {sheet:count.sheet,title:item.change.view.title,message:item.message};
+    });
+    return {updated:saved.updated.length,failed:failed,sheets:Object.values(counts)};
   });
   const lines=result.sheets.map(function(item){
-    return item.sheet+' · '+item.updated+'개 갱신';
+    return item.sheet+' · '+item.updated+'개 갱신'+(item.failed?' / '+item.failed+'개 미완료':'');
   });
+  if(result.failed.length){
+    lines.push('\n미완료 '+result.failed.length+'개. 다시 실행하면 남은 범위를 재시도합니다.');
+    result.failed.slice(0,5).forEach(function(item){lines.push(item.sheet+' · '+item.title+' · '+item.message);});
+  }
   SpreadsheetApp.getUi().alert('REQ 필터뷰 범위 갱신 '+result.updated+'개\n'+lines.join('\n'));
   return result;
 }
@@ -368,6 +409,18 @@ function ensureTaskFilterCapacity_(taskSheet,requiredLastRow){
   const current=taskSheet.getMaxRows();if(requiredLastRow<=current-100)return false;
   const target=Math.ceil((requiredLastRow+500)/FILTER_VIEW_ROW_CHUNK_)*FILTER_VIEW_ROW_CHUNK_;
   taskSheet.insertRowsAfter(current,target-current);
+  try{
+    SpreadsheetApp.flush();
+    const spreadsheetId=SpreadsheetApp.getActiveSpreadsheet().getId(),sheetId=taskSheet.getSheetId();
+    const metadata=Sheets.Spreadsheets.get(spreadsheetId,{fields:TASK_FILTER_VIEW_RANGE_FIELDS_});
+    const changes=taskFilterRangeChanges_(taskFilterViewsFromMetadata_(metadata,sheetId),sheetId,target);
+    const saved=writeTaskFilterRangeChanges_(spreadsheetId,changes);
+    if(saved.failed.length)console.warn('Task 필터뷰 범위 갱신 미완료: '+saved.failed.length+'개. 첫 오류: '+saved.failed[0].message);
+  }catch(error){
+    // The next link refresh retries stale ranges, even if capacity is already sufficient.
+    console.warn('Task 필터뷰 범위 조회 실패: '+String(error));
+  }
+  if(FILTER_VIEW_REFRESH_CONTEXT_)FILTER_VIEW_REFRESH_CONTEXT_.metadata=null;
   return true;
 }
 function withFilterViewRefreshContext_(fn) {
@@ -391,12 +444,16 @@ function ensureRequestFilterViews_(requestIds, taskSheet) {
   const views=taskFilterViewsFromMetadata_(context.metadata,sheetId),existing={},byRequest={};
   views.forEach(function(v){if(String(v.title||'').indexOf('[AUTO] ')===0){const id=v.title.substring(7);existing[id]=v.filterViewId;byRequest[id]=v;}});
   const ids=Array.from(new Set(requestIds.filter(Boolean))),pending=[];
-  const endCol=taskSheet.getLastColumn();
-  writeTaskFilterRangeChanges_(spreadsheetId,taskFilterRangeChanges_(views,sheetId));
+  const endCol=taskSheet.getLastColumn(),endRow=taskSheet.getMaxRows();
+  const saved=writeTaskFilterRangeChanges_(spreadsheetId,taskFilterRangeChanges_(views,sheetId,endRow));
+  if(saved.failed.length)console.warn('Task 필터뷰 범위 갱신 미완료: '+saved.failed.length+'개. 첫 오류: '+saved.failed[0].message);
   ids.forEach(function(id){
     const condition={type:'TEXT_EQ',values:[{userEnteredValue:id}]};
     const filter={title:'[AUTO] '+id,range:{sheetId:sheetId,startRowIndex:0,startColumnIndex:0,endColumnIndex:endCol},criteria:{0:{condition:condition}},filterSpecs:[{columnIndex:0,filterCriteria:{condition:condition}}]};
     const old=byRequest[id];
+    if(!old||!old.range||old.range.endRowIndex!=null){
+      filter.range.endRowIndex=Math.max(endRow,old&&old.range&&old.range.endRowIndex||0);
+    }
     if(old&&filterViewOwnedFields_(old)===filterViewOwnedFields_(filter))return;
     if(old)filter.filterViewId=old.filterViewId;
     pending.push({id:id,filter:filter,old:old,request:old?{updateFilterView:{filter:filter,fields:'title,range,criteria,filterSpecs'}}:{addFilterView:{filter:filter}}});

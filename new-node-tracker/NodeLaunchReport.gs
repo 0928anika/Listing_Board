@@ -3,6 +3,8 @@
 const NODE_LAUNCH_DATE = '2026-12-14'; // 한국 시간
 const NL_OVERVIEW = 'Launch Overview';
 const NL_DETAIL = 'Launch Details';
+const NL_DAILY = 'Launch Daily';
+const NL_DAILY_TITLE = '일별 노드 작업량';
 const NL_NODES = ['NC_CW', 'NC_IC', 'SAVE_NW'];
 const NL_HOUR = 3600000, NL_DAY = 24 * NL_HOUR;
 const NL_MINUTES_PER_DAY = 1440;
@@ -20,10 +22,13 @@ function refreshNodeLaunchReport() {
     if (!opening || !/^\d{4}-\d{2}-\d{2}$/.test(NODE_LAUNCH_DATE)) throw Error('오픈일을 YYYY-MM-DD로 입력하세요.');
     nlCheck_(report, NL_OVERVIEW, ['신규 노드 오픈 리포트']);
     nlCheck_(report, NL_DETAIL, ['Node', 'Request ID', '집계 여부', '최종 VI']);
+    nlCheck_(report, NL_DAILY, [NL_DAILY_TITLE]);
     const result = nlBuild_(trackerSources_(report.getId()), opening);
     const overview = report.getSheetByName(NL_OVERVIEW) || report.insertSheet(NL_OVERVIEW);
     const detail = report.getSheetByName(NL_DETAIL) || report.insertSheet(NL_DETAIL);
+    const daily = report.getSheetByName(NL_DAILY) || report.insertSheet(NL_DAILY);
     nlDetail_(detail, result.detail);
+    nlWriteDaily_(daily, result.daily);
     nlOverview_(overview, result);
     SpreadsheetApp.flush();
     report.setActiveSheet(overview);
@@ -186,7 +191,7 @@ function nlBuild_(sources, opening) {
     else { r.vi = null; r.viSource = '미확인'; r.notes.push('요청 VI 및 태스크 미확인'); }
     r.tasks.clear();
   });
-  if (requests.size) nlSessions_(sources, requests, opening);
+  const groups = requests.size ? nlSessions_(sources, requests, opening) : new Map();
   requests.forEach(r => {
     if (r.start == null && r.fallback != null && r.fallback <= r.done && (r.am == null || r.fallback >= r.am)) {
       r.start = r.fallback;
@@ -200,7 +205,8 @@ function nlBuild_(sources, opening) {
   const rows = Array.from(requests.values()).sort((a, b) => NL_NODES.indexOf(a.node) - NL_NODES.indexOf(b.node)
     || a.done - b.done || a.id.localeCompare(b.id));
   const nodes = NL_NODES.map(node => nlSummary_(node, rows.filter(r => r.node === node), opening));
-  return { opening, nodes, total: nlSummary_('전체', rows, opening), excluded: exceptions.length,
+  return { opening, nodes, total: nlSummary_('전체', rows, opening), daily: nlDaily_(groups, rows, opening),
+    excluded: exceptions.length,
     flagged: rows.filter(r => r.notes.length).length, detail: rows.concat(exceptions).map(r => nlDetailRow_(r, opening)) };
 }
 
@@ -224,38 +230,63 @@ function nlTasks_(src, tab, requests) {
   }, requests);
 }
 
+function nlDelta_(v) {
+  const delta = v('Completed VI Delta');
+  const raw = typeof delta === 'string' ? delta.trim() : delta;
+  if (Number.isSafeInteger(raw)) return raw;
+  if (typeof raw === 'string' && /^-?(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(raw)) {
+    const number = Number(raw.replace(/,/g, ''));
+    if (Number.isSafeInteger(number)) return number;
+  }
+  const start = nlCount_(v('Start Completed VI')), end = nlCount_(v('End Completed VI'));
+  return start != null && end != null ? end - start : null;
+}
+
 function nlSessions_(sources, requests, opening) {
-  const seen = new Set(), groups = new Set();
-  // 상세 세션 우선. 장기 집계는 상세 세션이 없는 작업자·단계·일자만 보완합니다.
+  const seen = new Set(), groups = new Map();
   [false, true].forEach(long => sources.forEach(src => {
     const tab = long ? 'LONG_TERM_SESSIONS' : 'WORK_SESSIONS';
+    const occurrences = new Map();
     nlRead_(src, tab, ['Worker', 'Stage', 'Status', long ? 'Work Date' : 'Ended At'], (id, v) => {
       const r = requests.get(id);
       if (!r) return;
       const status = String(v('Status')).trim().toUpperCase(), stage = String(v('Stage')).trim().toUpperCase();
       if (long && status !== 'COMMITTED') return;
-      const session = String(v(long ? 'Aggregate ID' : 'Session ID') || '').trim();
-      const key = JSON.stringify([tab, id, session]);
-      if (session && seen.has(key)) return;
-      if (session) seen.add(key);
-      if (!['3P', '2P'].includes(stage) || ['ACTIVE', 'CANCELLED', 'CANCELED'].includes(status)) return;
+      let session = String(v(long ? 'Aggregate ID' : 'Session ID') || '').trim();
+      const name = String(v('Worker') || '').trim(), worker = name.toLowerCase();
+      const start = nlTime_(v(long ? 'First Started At' : 'Started At'));
       const recordedEnd = nlTime_(v(long ? 'Last Ended At' : 'Ended At'));
       const end = recordedEnd == null && long ? nlTime_(v('Work Date')) : recordedEnd;
+      const delta = nlDelta_(v);
+      if (!session) {
+        // ID 없는 구형 세션도 사본 간에는 중복을 제거하고 한 파일 속 동일 행은 보존합니다.
+        const signature = JSON.stringify([id, worker, stage, start, end, delta]);
+        occurrences.set(signature, (occurrences.get(signature) || 0) + 1);
+        session = signature + '/' + occurrences.get(signature);
+      }
+      const key = JSON.stringify([tab, id, session]);
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (!['3P', '2P'].includes(stage) || ['ACTIVE', 'CANCELLED', 'CANCELED'].includes(status)) return;
       if (end == null || end >= opening || nlDay_(end) > nlDay_(r.done) ||
           (r.am != null && nlDay_(end) < nlDay_(r.am))) return;
-      const name = String(v('Worker') || '').trim(), worker = name.toLowerCase();
-      const group = JSON.stringify([id, worker, stage, nlDay_(end)]);
-      if (long && groups.has(group)) return;
-      if (!long) groups.add(group);
+      const day = nlDay_(end), group = JSON.stringify([id, worker, stage, day]);
+      if (!groups.has(group)) groups.set(group, { node: r.node, stage, day });
+      const g = groups.get(group), kind = long ? 'summary' : 'raw';
+      const part = g[kind] || (g[kind] = { vi: 0, count: 0, missing: 0 });
+      part.count += long ? nlCount_(v('Session Count')) || 1 : 1;
+      if (delta == null) part.missing++;
+      else part.vi += delta;
+      if (long && g.raw) return;
       if (worker && !r.workers.has(worker)) r.workers.set(worker, name);
       if (!worker && !r.notes.includes('일부 작업자 누락')) r.notes.push('일부 작업자 누락');
       r.days.add(nlDay_(end));
-      const start = nlTime_(v(long ? 'First Started At' : 'Started At'));
       if (start != null && start <= r.done && (recordedEnd == null ? nlDay_(start) <= nlDay_(end) : start <= end) &&
           (r.am == null || start >= r.am) &&
           (r.start == null || start < r.start)) r.start = start;
     });
   }));
+  return groups;
 }
 
 function nlSummary_(node, rows, opening) {
@@ -348,13 +379,235 @@ function nlDetail_(sheet, rows) {
   area.createFilter();
 }
 
+
+// 일별 작업량은 종료일별 3P와 2P 순증입니다. 요청의 최종 VI를 날짜에 나눠 넣지 않습니다.
+function nlVolume_() {
+  return { vi: 0, p3: 0, p2: 0, unknown3: false, unknown2: false, known: 0, missing: 0, days: 0 };
+}
+
+function nlMix_(cells) {
+  const total = cells.reduce((sum, c) => sum + c.vi, 0);
+  const known = cells.some(c => c.known), partial = cells.some(c => c.missing);
+  // 음수 정정은 순증에 유지합니다. 100% 막대로 표현할 수 없는 구성은 비워 둡니다.
+  const comparable = total > 0 && cells.every(c => c.vi >= 0);
+  return { cells, total, known, partial, comparable,
+    shares: cells.map(c => comparable && (c.known || !c.missing) ? c.vi / total : null) };
+}
+
+function nlCombine_(days) {
+  const cells = NL_NODES.map(nlVolume_);
+  days.forEach(d => d.cells.forEach((c, i) => {
+    const s = cells[i];
+    s.vi += c.vi;
+    s.p3 += c.p3;
+    s.p2 += c.p2;
+    s.unknown3 = s.unknown3 || c.unknown3;
+    s.unknown2 = s.unknown2 || c.unknown2;
+    s.known += c.known;
+    s.missing += c.missing;
+    if (c.known || c.missing) s.days++;
+  }));
+  return nlMix_(cells);
+}
+
+function nlDaily_(groups, requests, opening) {
+  const byDay = new Map(), end = nlDay_(opening);
+  let first = end, missing = 0, peak = 0;
+  groups.forEach(g => {
+    // 원본과 확정 장기 집계를 더하지 않습니다. 원본이 일부만 남았을 때는 온전한 합계를 사용합니다.
+    let s = g.raw || g.summary;
+    if (g.raw && g.summary && !g.summary.missing && g.summary.count >= g.raw.count &&
+        (g.summary.count > g.raw.count || g.raw.missing)) s = g.summary;
+    first = Math.min(first, g.day);
+    if (!byDay.has(g.day)) byDay.set(g.day, NL_NODES.map(nlVolume_));
+    const c = byDay.get(g.day)[NL_NODES.indexOf(g.node)];
+    c.vi += s.vi;
+    c[g.stage === '3P' ? 'p3' : 'p2'] += s.vi;
+    if (s === g.raw ? s.count > s.missing : !s.missing) c.known++;
+    if (s.missing || (s === g.raw && g.summary && g.summary.count > s.count)) {
+      c[g.stage === '3P' ? 'unknown3' : 'unknown2'] = true;
+      c.missing++;
+      missing++;
+    }
+  });
+  const days = [], weeks = [], peaks = NL_NODES.map(() => null);
+  let week;
+  for (let day = first; day < end; day++) {
+    const mix = nlMix_(byDay.get(day) || NL_NODES.map(nlVolume_));
+    mix.day = day;
+    days.push(mix);
+    const weekday = (day + 5) % 7;
+    if (!week || !weekday) {
+      week = { monday: day - weekday, dates: Array(7).fill(null) };
+      weeks.push(week);
+    }
+    week.dates[weekday] = mix;
+    mix.cells.forEach((c, i) => {
+      if (c.vi > 0 && (!peaks[i] || c.vi > peaks[i].vi)) peaks[i] = { day, vi: c.vi };
+      peak = Math.max(peak, c.vi);
+    });
+  }
+  weeks.forEach(w => { w.sum = nlCombine_(w.dates.filter(Boolean)); });
+  const lastFive = days.filter(d => nlWeekday_(d.day)).slice(-5);
+  return { days, weeks, peaks, peak, total: nlCombine_(days), recent: nlCombine_(lastFive),
+    missing, untracked: requests.filter(r => !r.days.size).length };
+}
+
+const NL_COLORS = ['#377dd3', '#8964ce', '#109683'];
+const NL_WEEK = ['월', '화', '수', '목', '금', '토', '일'];
+function nlDateLabel_(day) {
+  return new Date((day - 25569) * NL_DAY).toISOString().slice(5, 10).replace('-', '/');
+}
+function nlAmount_(c) { return c.known ? c.vi : c.missing ? '?' : '—'; }
+function nlShare_(v) { return v == null ? '—' : v; }
+function nlCoverage_(daily) {
+  if (!daily.days.length) return '종료된 3P·2P 세션을 찾지 못했습니다. 운영본과 백업본의 WORK_SESSIONS, LONG_TERM_SESSIONS를 확인하세요.';
+  const parts = ['세션 없는 요청 ' + daily.untracked + '건', 'VI 기록 누락 ' + daily.missing + '건'];
+  return parts.join('   ·   ') + '     /     확인된 순증 기준    ·    — 기록 없음    ·    0 순증 없음    ·    ? VI 미확인    ·    음수는 정정';
+}
+
+// 일자별 세 노드 실적과 100% 구성 막대. 입력 건수와 관계없이 행 단위 API 호출 없이 씁니다.
+function nlWriteDaily_(sheet, daily) {
+  const slots = 30, width = 9 + slots, height = 9 + daily.days.length;
+  const ink = '#0d1b2c', light = '#eff6ff', muted = '#b8cce0', title = '#1c354f';
+  const area = nlPrepare_(sheet, height, width);
+  area.setBackground(ink).setFontColor(light);
+  sheet.setTabColor('#8964ce');
+  [117, 54, 112, 103, 88, 103, 88, 103, 88].forEach((w, i) => sheet.setColumnWidth(i + 1, w));
+  sheet.setColumnWidths(10, slots, 10);
+  sheet.setRowHeight(1, 48);
+  sheet.setRowHeights(4, 3, 36);
+  sheet.setRowHeight(9, 41);
+  sheet.setFrozenRows(9);
+  function block(y, x, span, text, color, size, bold) {
+    const c = sheet.getRange(y, x, 1, span).merge().setValue(text).setFontColor(color).setFontSize(size);
+    if (bold) c.setFontWeight('bold');
+    return c;
+  }
+  const { days, total, recent, peaks } = daily;
+  block(1, 1, 9, NL_DAILY_TITLE, light, 18, true).setHorizontalAlignment('left');
+  const range = days.length ? nlDateLabel_(days[0].day) + '  –  ' + nlDateLabel_(days[days.length - 1].day) : '세션 기록 없음';
+  block(1, 10, slots, range + '    /    KST', '#84e9d4', 12, true);
+  block(2, 1, width, '세션 종료일별 3P + 2P 순증 VI    ·    같은 상품의 두 단계는 각각 집계    ·    일별 비중은 당일 세 노드 합계, 전체 비중은 기간 합계 기준', muted, 10);
+  sheet.getRange(3, 1, 1, width).setBackground(title).setFontWeight('bold');
+  block(3, 1, 2, '노드', light, 10);
+  sheet.getRange(3, 3, 1, 7).setValues([['3P VI', '2P VI', '작업 VI', '전체 비중', '작업일', '최다 작업일', '최다 VI']]);
+  block(3, 10, slots, '오픈 직전 평일 5일  ·  VI / 노드 내 비중', light, 10);
+  total.cells.forEach((c, i) => {
+    const y = 4 + i, tail = recent.cells[i];
+    block(y, 1, 2, NL_NODES[i], '#ffffff', 11, true).setBackground(NL_COLORS[i]);
+    sheet.getRange(y, 3, 1, 7).setValues([[c.unknown3 ? '?' : c.known ? c.p3 : '—', c.unknown2 ? '?' : c.known ? c.p2 : '—', nlAmount_(c),
+      nlShare_(total.shares[i]), c.days, peaks[i] ? peaks[i].day : '—', peaks[i] ? peaks[i].vi : '—']])
+      .setBackground(i % 2 ? '#132439' : '#172b42');
+    const pct = c.vi > 0 && tail.vi >= 0 && tail.vi <= c.vi && (!tail.missing || tail.known)
+      ? (tail.vi * 100 / c.vi).toFixed(1) + '%' : '—';
+    const tailLabel = !c.known || (tail.missing && !tail.known) ? '—' : tail.vi.toLocaleString('en-US') + ' VI';
+    block(y, 10, slots, tailLabel + '    /    ' + pct, light, 11, true).setBackground('#213752');
+  });
+  sheet.getRange(4, 3, 3, 3).setNumberFormat('#,##0');
+  sheet.getRange(4, 5, 3, 2).setFontWeight('bold').setFontColor('#91ead9');
+  sheet.getRange(4, 6, 3, 1).setNumberFormat('0.0%');
+  sheet.getRange(4, 7, 3, 1).setNumberFormat('0"일"');
+  sheet.getRange(4, 8, 3, 1).setNumberFormat('mm/dd');
+  sheet.getRange(4, 9, 3, 1).setNumberFormat('#,##0');
+  block(7, 1, width, nlCoverage_(daily), daily.missing || daily.untracked ? '#ffd092' : muted, 10);
+  sheet.getRange(8, 1, 1, width).setBackground(title).setFontWeight('bold');
+  sheet.getRange(8, 1, 1, 9).setValues([['날짜', '요일', '작업 VI', 'NC_CW', '비중', 'NC_IC', '비중', 'SAVE_NW', '비중']]);
+  NL_COLORS.forEach((color, i) => sheet.getRange(8, 4 + i * 2, 1, 2).setBackground(color).setFontColor('#ffffff'));
+  block(8, 10, slots, '세 노드 작업 비중  ·  100%', light, 10);
+  const values = [], colors = [];
+  [total, ...days].forEach((mix, i) => {
+    const row = [i ? mix.day : '전체 기간', i ? NL_WEEK[(mix.day + 5) % 7] : '',
+      mix.known ? mix.total : mix.partial ? '?' : '—'];
+    mix.cells.forEach((c, j) => row.push(nlAmount_(c), nlShare_(mix.shares[j])));
+    const bg = !i ? '#244561' : !nlWeekday_(mix.day) ? '#2b2d40' : i % 2 ? '#132439' : '#192e45';
+    const fill = Array(9).fill(bg);
+    if (mix.partial) fill[2] = '#704428';
+    const ends = mix.comparable ? [mix.cells[0].vi / mix.total, (mix.cells[0].vi + mix.cells[1].vi) / mix.total] : [];
+    for (let j = 0; j < slots; j++) {
+      const point = (j + 0.5) / slots;
+      fill.push(mix.comparable ? NL_COLORS[point < ends[0] ? 0 : point < ends[1] ? 1 : 2] : '#101e2f');
+    }
+    values.push(row);
+    colors.push(fill);
+  });
+  sheet.getRange(9, 1, values.length, 9).setValues(values);
+  sheet.getRange(9, 1, values.length, width).setBackgrounds(colors)
+    .setBorder(null, null, null, null, null, true, ink, SpreadsheetApp.BorderStyle.SOLID);
+  sheet.getRange(9, 1, 1, 9).setFontWeight('bold').setFontSize(11);
+  if (days.length) sheet.getRange(10, 1, days.length, 1).setNumberFormat('mm/dd');
+  sheet.getRange(9, 3, values.length, 7).setNumberFormat('#,##0');
+  sheet.getRange(9, 3, values.length, 1).setFontWeight('bold');
+  ['#9bcaff', '#d9bdff', '#85ebd5'].forEach((color, i) =>
+    sheet.getRange(9, 5 + i * 2, values.length, 1).setNumberFormat('0.0%').setFontColor(color));
+}
+
+
+// 월~일 달력은 세 노드에 공통인 VI 색상 척도를 사용합니다. 미기록과 0을 구분합니다.
+function nlCalendar_(sheet, daily) {
+  const ink = '#0d1b2c', faded = '#142437', header = '#243c56';
+  const palettes = [
+    ['#203c5b', '#28558a', '#306cb0', NL_COLORS[0]],
+    ['#342f55', '#4c417a', '#644d9a', NL_COLORS[1]],
+    ['#123c41', '#105456', '#127572', NL_COLORS[2]],
+  ];
+  sheet.setRowHeight(31, 44);
+  sheet.getRange(31, 1, 1, 20).merge().setValue('05    날짜별 실제 작업량').setHorizontalAlignment('left')
+    .setFontWeight('bold').setFontSize(13);
+  sheet.getRange(31, 21, 1, 40).merge().setHorizontalAlignment('right').setFontColor('#bfcee0')
+    .setValue('3P + 2P 세션 순증 VI   ·   밝은 색일수록 물량이 많음   ·   일별 비중은 Launch Daily에서 확인');
+  sheet.getRange(32, 1, 1, 60).merge().setValue(nlCoverage_(daily))
+    .setFontColor(daily.missing || daily.untracked ? '#ffd092' : '#b3c7dd');
+  if (!daily.weeks.length) return;
+  const values = [], colors = [];
+  function write(items, fills) {
+    const row = Array(60).fill(''), bg = [];
+    items.forEach((item, j) => {
+      row[bg.length] = item;
+      bg.push(...Array(j === 0 ? 7 : j === 9 ? 5 : 6).fill(fills[j]));
+    });
+    values.push(row);
+    colors.push(bg);
+  }
+  daily.weeks.forEach(w => {
+    const dates = w.dates.map((d, j) => d ? nlDateLabel_(d.day) + ' ' + NL_WEEK[j] : '');
+    write(['노드', ...dates, '주간 VI', '주 비중'],
+      [header, header, header, header, header, header, '#443a4c', '#443a4c', header, header]);
+    NL_NODES.forEach((node, i) => {
+      const row = [node], bg = [palettes[i][1]];
+      w.dates.forEach(d => {
+        const c = d && d.cells[i];
+        row.push(c ? nlAmount_(c) : '');
+        if (!c) bg.push(ink);
+        else if (c.missing || c.vi < 0) bg.push('#704428');
+        else if (!c.known || !c.vi) bg.push(faded);
+        else bg.push(palettes[i][Math.min(3, Math.floor(4 * Math.sqrt(c.vi / daily.peak)))]);
+      });
+      row.push(nlAmount_(w.sum.cells[i]), nlShare_(w.sum.shares[i]));
+      bg.push('#1c344e', '#1c344e');
+      write(row, bg);
+    });
+  });
+  const body = sheet.getRange(33, 1, values.length, 60);
+  body.setValues(values).setBackgrounds(colors).setNumberFormat('#,##0');
+  let x = 1;
+  [7, 6, 6, 6, 6, 6, 6, 6, 6, 5].forEach(span => {
+    sheet.getRange(33, x, values.length, span).mergeAcross();
+    x += span;
+  });
+  sheet.getRange(33, 1, values.length, 7).setFontWeight('bold');
+  sheet.getRange(33, 50, values.length, 11).setFontWeight('bold');
+  sheet.getRange(33, 56, values.length, 5).setNumberFormat('0.0%');
+  body.setBorder(null, null, null, null, true, true, ink, SpreadsheetApp.BorderStyle.SOLID);
+}
+
 function nlOverview_(sheet, result) {
   const { total, nodes, opening } = result;
   const ink = '#0d1b2c', card = '#172b42', alt = '#132439', header = '#223b55';
   const white = '#f1f6fc', muted = '#b3c7dd', mint = '#79e3cc', amber = '#ffca84';
-  const wait = '#d9a35d', active = '#3a8bef', ready = '#28b7a3';
+  const wait = '#d9a35d', active = '#3a8bef', ready = '#28b7a3', idle = '#2a4059';
   const integer = '#,##0', decimal = '#,##0.00', date = 'mm/dd', empty = '—';
-  const area = nlPrepare_(sheet, 30, 60);
+  const area = nlPrepare_(sheet, 32 + 4 * result.daily.weeks.length, 60);
   area.setBackground(ink).setFontColor(white);
   sheet.setTabColor(ready);
   sheet.setColumnWidths(1, 60, 19);
@@ -433,13 +686,15 @@ function nlOverview_(sheet, result) {
     [7, '완료 일시', n => asDate(n.done), 'mm/dd hh:mm', amber],
   ]);
 
-  block(19, 1, 24, '03    오픈 준비 일정   ·   평일 기준', white, 13, true).setHorizontalAlignment('left');
-  block(19, 25, 11, '■  착수 대기', amber);
-  block(19, 36, 12, '■  착수~완료', '#82baff');
+  block(19, 1, 18, '03    오픈 준비 일정   ·   평일', white, 13, true).setHorizontalAlignment('left');
+  block(19, 19, 9, '■  착수 대기', amber);
+  block(19, 28, 10, '■  세션 기록', '#82baff');
+  block(19, 38, 10, '□  기록 없음', muted);
   block(19, 48, 13, '■  완료 후 여유', mint);
   const origin = Math.min(...nodes.map(n => n.am || n.start || n.done || opening));
   const slots = 42, dates = [];
   for (let d = nlDay_(origin); d < nlDay_(opening); d++) if (nlWeekday_(d)) dates.push(d);
+  const activity = new Map(result.daily.days.map(d => [d.day, d.cells]));
   block(20, 1, 9, '노드', muted);
   block(20, 10, 14, dates[0] || '', muted).setNumberFormat(date).setHorizontalAlignment('left');
   block(20, 24, 14, dates.length > 2 ? dates[Math.floor(dates.length / 2)] : '', muted).setNumberFormat(date);
@@ -455,7 +710,11 @@ function nlOverview_(sheet, result) {
       const first = nlDay_(n.am), started = nlDay_(n.start), last = nlDay_(n.done);
       sheet.getRange(y, 10, 1, slots).setBackgrounds([Array.from({ length: slots }, (_, j) => {
         const day = dates[Math.floor((j + 0.5) * dates.length / slots)];
-        return day < first ? card : day < started ? wait : day <= last ? active : ready;
+        if (day < first) return card;
+        if (day < started) return wait;
+        if (day > last) return ready;
+        const c = activity.has(day) && activity.get(day)[i];
+        return c && (c.known || c.missing) ? active : idle;
       })]);
     }
     block(y, 52, 9, n.slack, n.slack === 0 ? amber : mint, 11, true).setNumberFormat('0"일"');
@@ -478,4 +737,5 @@ function nlOverview_(sheet, result) {
   block(29, 1, 60, 'Launch Details    /    완료일 미확인 제외 ' + result.excluded + '건    ·    보완 또는 확인할 요청 ' +
     result.flagged + '건    ·    갱신 ' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm') + ' KST',
     result.excluded || result.flagged ? amber : muted).setBackground(alt);
+  nlCalendar_(sheet, result.daily);
 }

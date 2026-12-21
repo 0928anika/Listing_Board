@@ -91,6 +91,7 @@ function workbook(initialNames) {
           setBackgrounds(v) {
             assert.equal(v.length, h);
             v.forEach(r => assert.equal(r.length, w));
+            (tab.fills ||= {})[row + ',' + col] = v;
             tab.backgrounds = v;
             return range;
           },
@@ -114,7 +115,7 @@ function workbook(initialNames) {
             tab.merges.push([row, col, w]); return range;
           },
           breakApart() { tab.merges = []; return range; },
-          clear() { tab.grid = []; tab.colors = []; return range; },
+          clear() { tab.grid = []; tab.colors = []; tab.fills = {}; return range; },
           setBackground(color) { tab.colors.push([row, col, w, color]); return range; },
         };
         for (const key of ['setWrap', 'clearNote', 'setFontColor', 'setFontWeight', 'setFontSize', 'setFontFamily',
@@ -419,6 +420,10 @@ assert.equal(res.detail.find(r => r[1] === 'A')[13], 990);
 assert.equal(res.detail.find(r => r[1] === 'D')[17], 'Lee, Park');
 ctx.refreshNodeLaunchReport();
 const lo = report.getSheetByName('Launch Overview'), ld = report.getSheetByName('Launch Details');
+const dailyTab = report.getSheetByName('Launch Daily');
+assert.equal(dailyTab.grid[0][0], '일별 노드 작업량');
+assert.equal(dailyTab.grid[9][3], '?'); // session exists but VI was not recorded
+assert.equal(dailyTab.grid[9][5], '—'); // no session for this node
 assert.equal(lo.grid[4][0], 6);
 assert.equal(lo.grid[4][30], 3);
 assert.equal(lo.grid[8][53], 4);
@@ -430,7 +435,7 @@ assert.equal(ld.grid[1][12], 33 / 24);
 assert.equal(ld.grid[1][21], 7);
 assert.ok(![...lo.grid.flat(), ...ld.grid.flat()].some(v => /소요일|\(h\)/.test(String(v))));
 assert.equal(ld.filter.h, 6);
-const snapshotLaunch = () => JSON.stringify([lo.grid, ld.grid]);
+const snapshotLaunch = () => JSON.stringify([lo.grid, ld.grid, dailyTab.grid]);
 const firstLaunch = snapshotLaunch();
 ctx.refreshNodeLaunchReport();
 assert.equal(snapshotLaunch(), firstLaunch);
@@ -477,7 +482,9 @@ ctx.refreshNodeLaunchReport();
 assert.equal(lo.grid[4][0], 1251);
 assert.deepEqual(lo.grid.slice(8, 11).map(r => r[53]), [1200, 31, 20]);
 assert.deepEqual(lo.grid.slice(20, 23).map(r => r[51]), [0, 1, 0]);
-assert.ok(!lo.backgrounds[0].includes('#28b7a3')); // Friday completion has no green slack bar.
+assert.ok(!lo.fills['23,10'][0].includes('#28b7a3')); // Friday completion has no green slack bar.
+assert.equal(dailyTab.grid.length, 9);
+assert.match(dailyTab.grid[6][0], /세션을 찾지 못했습니다/);
 assert.equal(lo.grid[14][30], 2.4);
 assert.equal(ld.grid[0][20], 'VI 출처');
 assert.deepEqual(ld.grid.slice(1).map(r => r[3]), [1200, 0, 31, 20]);
@@ -503,10 +510,111 @@ assert.equal(ld.grid.length, 1);
 assert.equal(ld.filter, null);
 assert.equal(lo.grid[4][0], 0);
 assert.equal(lo.grid[14][30], '—');
-assert.equal(report.getSheets().length, existingTabs.length + 2);
+assert.equal(report.getSheets().length, existingTabs.length + 3);
 assert.deepEqual(report.getSheets().slice(0, existingTabs.length).map(s => JSON.stringify(s.grid)), existingTabs);
 launchRequests.data.push(...backupRecords);
 books.set(newId, launchArchive);
+
+// Daily mix uses actual session dates. A early on Monday, then idle until next Thursday.
+const dailyFields = [...launchSessionFields, 'Completed VI Delta', 'Start Completed VI', 'End Completed VI'];
+const dailyLong = [...launchLongFields, 'Completed VI Delta', 'Session Count'];
+const work = (id, sid, stage, day, delta, who) => [id, sid, who, stage, 'PAUSED', day + ' 09:00', day + ' 14:00', delta];
+const totalsSource = sheet('REQUESTS', summaryFields, [
+  [400, 400, 400, 'A', 'NC_CW', combined, 'DONE', '2026-11-29', '', '2026-12-11 17:00'],
+  [600, 0, 600, 'B', 'NC_IC', twoP, 'DONE', '2026-11-29', '', '2026-12-09 18:00'],
+  [500, 500, 500, 'C', 'SAVE_NW', combined, 'DONE', '2026-11-30', '', '2026-12-10 16:00'],
+  [100, 0, 100, 'X', 'NC_IC', twoP, 'DONE', '2026-11-29', '', '2026-12-14 00:00'],
+]);
+const workRows = sheet('WORK_SESSIONS', dailyFields, [
+  work('A','a1','3P','2026-11-30',10,'Ahn'),
+  work('A','a2','3P','2026-12-10',390,'Ahn'),
+  work('A','a3','2P','2026-12-11',400,'Ahn'),
+  work('A','crawl','CRAWL','2026-12-01',900,'Ahn'),
+  work('X','excluded','2P','2026-12-02',50,'Ahn'),
+  work('A','late','2P','2026-12-14',777,'Ahn'),
+  ['A','active','Ahn','3P','ACTIVE','2026-12-01','2026-12-01',1000],
+  work('B','b1','2P','2026-11-30',40,'Kim'),
+  [...work('B','b2','2P','2026-12-01','','Kim'),40,190],
+  work('B','b3','2P','2026-12-02',200,'Kim'),
+  work('B','b4','2P','2026-12-03',90,'Kim'),
+  work('B','b5','2P','2026-12-04',20,'Kim'),
+  work('B','b6','2P','2026-12-09',100,'Kim'),
+  work('C','c1','3P','2026-11-30',50,'Seo'),
+  work('C','c2','3P','2026-12-02',0,'Seo'),
+  work('C','c3','3P','2026-12-03',60,'Seo'),
+]);
+const committed = sheet('LONG_TERM_SESSIONS', dailyLong, [
+  ['A','same','ahn','3P','COMMITTED','2026-11-30 09:00','2026-11-30 12:00','2026-11-30',10,1],
+  ['C','c4','Seo','3P','COMMITTED','','','2026-12-04',90,2],
+  ['C','c5','Seo','3P','COMMITTED','','','2026-12-07',100,1],
+  ['C','pending','Seo','3P','PENDING','','','2026-12-01',500,1],
+]);
+const dailyBackup = archive('WORK_SESSIONS', dailyFields, [
+  work('C','c4partial','3P','2026-12-04',25,'Seo'), // only 1 of 2 sessions remains
+  work('C','c6','3P','2026-12-08',200,'Seo'),
+  work('C','c7','2P','2026-12-09',100,'Seo'),
+  work('C','c8','2P','2026-12-10',400,'Seo'),
+  work('A','a1','3P','2026-11-30',999,'Ahn'),
+]);
+dailyBackup.data.push(['foreign','foreign-id', ...work('A','bad','3P','2026-11-30',999,'Ahn')]);
+books.set(liveId, book(totalsSource, workRows, committed, taskSentinel));
+books.set(newId, book(sheet('ARCHIVE_REQUESTS', [...meta, ...summaryFields], []), dailyBackup));
+books.set(oldId, book(sheet('REQUESTS', summaryFields, [])));
+const sampleDayResult = launch(), daily = sampleDayResult.daily;
+assert.equal(sampleDayResult.total.vi, 1500); // unique final 2P volume stays untouched
+assert.equal(daily.total.total, 2400);
+assert.deepEqual(Array.from(daily.total.shares), [800/2400, 600/2400, 1000/2400]);
+assert.equal(daily.days.length, 14);
+assert.equal(daily.weeks.length, 2);
+assert.equal(daily.missing, 0);
+assert.deepEqual(Array.from(daily.days[0].shares), [0.1,0.4,0.5]);
+assert.equal(daily.days[1].cells[1].vi, 150);
+assert.equal(daily.days[4].cells[2].vi, 90);
+assert.equal(daily.days[5].known, false);
+assert.equal(daily.days[5].shares[1], null);
+assert.equal(daily.days[7].cells[2].vi, 100);
+assert.equal(daily.days[10].cells[0].vi, 390);
+assert.equal(daily.total.cells[0].days, 3);
+assert.equal(daily.total.cells[0].p3, 400);
+assert.equal(daily.total.cells[0].p2, 400);
+assert.equal(daily.recent.cells[0].vi, 790);
+assert.equal(daily.weeks[0].sum.total + daily.weeks[1].sum.total, 2400);
+assert.equal(daily.total.cells.reduce((s,c)=>s+c.p2,0), 1500);
+ctx.refreshNodeLaunchReport();
+assert.equal(dailyTab.grid[8][2], 2400);
+assert.equal(dailyTab.grid[9][3], 10);
+assert.equal(dailyTab.grid[9][4], 0.1);
+assert.equal(dailyTab.grid[10][3], '—');
+assert.equal(dailyTab.grid[11][7], 0);
+assert.equal(dailyTab.grid[11][8], 0);
+assert.equal(dailyTab.grid[14][2], '—');
+assert.equal(dailyTab.grid[3][9], '790 VI    /    98.8%');
+assert.equal(lo.grid[33][7], 10);
+assert.equal(lo.grid[33][13], '—');
+assert.equal(lo.grid[37][25], 390);
+assert.equal(lo.grid[37][31], 400);
+const timeline = lo.fills['21,10'][0];
+assert.equal(timeline[0], '#3a8bef');
+assert.equal(timeline[12], '#2a4059'); // first touch and last rush must not appear continuous
+assert.equal(timeline[41], '#3a8bef');
+assert.equal(dailyTab.fills['9,1'][1].filter(c => c === '#377dd3').length, 3);
+const dailyGrid = snapshotLaunch();
+ctx.refreshNodeLaunchReport();
+assert.equal(snapshotLaunch(), dailyGrid);
+workRows.data.push(work('A','reversal','3P','2026-12-05',-10,'Ahn'));
+const correction = launch().daily;
+assert.equal(correction.days[5].cells[0].vi, -10);
+assert.equal(correction.days[5].shares[0], null);
+assert.equal(correction.total.total, 2390);
+workRows.data.pop();
+dailyTab.grid[0][0] = 'User content';
+assert.throws(() => ctx.refreshNodeLaunchReport(), /Launch Daily/);
+assert.equal(dailyTab.grid[0][0], 'User content');
+dailyTab.grid[0][0] = '일별 노드 작업량';
+books.set(liveId, launchLive);
+books.set(newId, launchArchive);
+books.set(oldId, launchOld);
+console.log('PASS daily and weekly stage volumes, weighted mix, work gaps, archived sessions and corrections');
 ld.grid[0][0] = 'Do not overwrite';
 assert.throws(() => ctx.refreshNodeLaunchReport(), /다른 자료/);
 assert.equal(ld.grid[0][0], 'Do not overwrite');

@@ -14,8 +14,12 @@ const TRACKER_TAB = '신규오픈노드 집계';
 const TRACKER_TASK_TABS = ['3P_TASKS', 'CRAWL_3P_TASKS', '2P_TASKS'];
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('신규오픈노드')
-    .addItem('PI·VI 새로고침', 'refreshNewNodeTracker').addToUi();
+  const menu = SpreadsheetApp.getUi().createMenu('신규오픈노드')
+    .addItem('PI·VI 새로고침', 'refreshNewNodeTracker');
+  if (typeof refreshBrandNodeBenchmark === 'function') {
+    menu.addItem('브랜드별 노드 비교 새로고침', 'refreshBrandNodeBenchmark');
+  }
+  menu.addToUi();
 }
 
 function refreshNewNodeTracker() {

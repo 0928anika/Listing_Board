@@ -12,12 +12,14 @@ const book = (...sheets) => ({ getSheets: () => sheets });
 function sheet(name, headers, data) {
   return {
     data, getName: () => name, getLastRow: () => data.length + 1, getLastColumn: () => headers.length,
+    getDataRange() { return this.getRange(1, 1, data.length + 1, headers.length); },
     getRange(row, col, height, width) {
       assert.ok(row >= 1 && height > 0 && row + height <= data.length + 2);
-      return { getDisplayValues: () => Array.from({ length: height }, (_, i) => {
+      const getValues = () => Array.from({ length: height }, (_, i) => {
         const cells = row + i === 1 ? headers : data[row + i - 2];
-        return Array.from({ length: width }, (_, j) => String(cells[col + j - 1] ?? ''));
-      }) };
+        return Array.from({ length: width }, (_, j) => cells[col + j - 1] ?? '');
+      });
+      return { getValues, getDisplayValues: () => getValues().map(r => r.map(String)) };
     },
   };
 }
@@ -63,19 +65,35 @@ function workbook(initialNames) {
   const tabs = [];
   let active, nextId = 0;
   function insertSheet(name, index = tabs.length) {
-    let columns = 26;
+    let columns = 26, rowCount = 1000;
     const id = ++nextId;
     const tab = {
       name, grid: [], merges: [], colors: [], getName: () => tab.name,
       getSheetId: () => id, getIndex: () => 1 + tabs.indexOf(tab),
-      setName(n) { tab.name = n; return tab; }, getMaxColumns: () => columns, getMaxRows: () => 1000,
+      setName(n) { tab.name = n; return tab; }, getMaxColumns: () => columns, getMaxRows: () => rowCount,
+      insertRowsAfter(at, n) { assert.equal(at, rowCount); rowCount += n; },
+      getLastColumn: () => Math.max(0, ...tab.grid.map(r => r?.length || 0)),
+      setFrozenColumns(n) { tab.frozen = n; }, setTabColor() {}, getFilter: () => tab.filter,
       insertColumnsAfter(at, n) { assert.equal(at, columns); columns += n; },
       getLastRow: () => tab.grid.length, getCharts: () => [], getImages: () => [], getDrawings: () => [],
       setFrozenRows() {}, setHiddenGridlines() {}, setRowHeights() {}, setRowHeight() {},
       setColumnWidth() {}, setColumnWidths() {},
       getRange(row, col, h = 1, w = 1) {
-        assert.ok(row >= 1 && col >= 1 && h > 0 && w > 0 && col + w - 1 <= columns);
+        assert.ok(row >= 1 && col >= 1 && h > 0 && w > 0 && col + w - 1 <= columns && row + h - 1 <= rowCount);
         const range = {
+          getValues: () => Array.from({ length: h }, (_, i) =>
+            Array.from({ length: w }, (_, j) => tab.grid[row - 1 + i]?.[col - 1 + j] ?? '')),
+          setRichTextValue(v) { tab.link = v.url; return range.setValue(v.text); },
+          createFilter() {
+            assert.ok(!tab.filter);
+            tab.filter = { row, h, w, remove() { tab.filter = null; } };
+          },
+          setBackgrounds(v) {
+            assert.equal(v.length, h);
+            v.forEach(r => assert.equal(r.length, w));
+            tab.backgrounds = v;
+            return range;
+          },
           setValues(values) {
             assert.equal(values.length, h);
             values.forEach((r, i) => {
@@ -87,6 +105,7 @@ function workbook(initialNames) {
           },
           setValue(v) { (tab.grid[row - 1] ||= [])[col - 1] = v; return range; },
           merge() {
+            assert.ok(!tab.frozen || col > tab.frozen || col + w - 1 <= tab.frozen);
             assert.ok(!tab.merges.some(([y, x, span]) => y === row && x < col + w && col < x + span));
             tab.merges.push([row, col, w]); return range;
           },
@@ -94,7 +113,7 @@ function workbook(initialNames) {
           clear() { tab.grid = []; tab.colors = []; return range; },
           setBackground(color) { tab.colors.push([row, col, w, color]); return range; },
         };
-        for (const key of ['clearNote', 'setFontColor', 'setFontWeight', 'setFontSize', 'setFontFamily',
+        for (const key of ['setWrap', 'clearNote', 'setFontColor', 'setFontWeight', 'setFontSize', 'setFontFamily',
           'setNumberFormat', 'setNumberFormats', 'setHorizontalAlignment', 'setVerticalAlignment', 'setBorder']) {
           range[key] = () => range;
         }
@@ -182,3 +201,135 @@ assert.equal(o.grid[10][42], '—');
 assert.equal(tableAt(d, 6)[3][4], '—');
 assert.ok(!o.colors.some(r => ['#315d9b', '#a6bedb'].includes(r[3])));
 console.log('PASS source aggregation, two-tab migration/refresh, screenshot totals, bar scale, findings and empty data');
+
+// The optional benchmark runs independently of the three-node PI/VI refresh.
+const benchmarkCode = fs.readFileSync('new-node-tracker/BrandNodeBenchmark.gs', 'utf8');
+ctx.Date = Date;
+ctx.Utilities.formatDate = (date, tz, fmt) => {
+  assert.equal(tz, 'Asia/Seoul');
+  return fmt === 'yyyy-MM-dd' ? new Date(date.getTime() + 9 * 3600000).toISOString().slice(0, 10)
+    : '2026-12-09 12:00';
+};
+ctx.SpreadsheetApp.newRichTextValue = () => ({
+  setText(text) { this.text = text; return this; }, setLinkUrl(url) { this.url = url; return this; },
+  build() { return this; },
+});
+vm.runInContext(benchmarkCode, ctx);
+const bnLinks = vm.runInContext('BRAND_NODE_LINKS', ctx);
+const saved = JSON.stringify([overview.grid, detail.grid]);
+const requestFields = ['Brand', 'Request ID', 'Node', 'Status'];
+const raw = ['Request ID', 'Session ID', 'Stage', 'Worker', 'Status', 'Ended At', 'Completed VI Delta'];
+const long = ['Request ID', 'Aggregate ID', 'Stage', 'Worker', 'Status', 'Work Date', 'Completed VI Delta', 'Session Count'];
+const day = '2026-11-30';
+const end = new Date('2026-11-29T16:00:00Z'); // next day KST
+const series = sheet('WORK_SESSIONS', raw, [
+  ['a', 's1', '3P', 'Kim', 'PAUSED', end, 10],
+  ['a', 's2', '2P', 'KIM ', 'PAUSED', day, 15],
+  ['a2', 's3', '2P', 'kim', 'PAUSED', day, -5],
+  ['a', 's4', '3P', 'Kim', 'PAUSED', '2026-12-01', 10],
+  ['a', 'active', '3P', 'Kim', 'ACTIVE', day, 999],
+  ['a', 'crawl', 'CRAWL', 'Lee', 'PAUSED', day, 999],
+  ['a', 'future', '2P', 'Lee', 'PAUSED', '2027-01-01', 999],
+  ['a', 'bad', '2P', 'Lee', 'PAUSED', '2026-02-30', 999],
+  ['a', 'missing', '2P', 'Lee', 'PAUSED', day, ''],
+  ['other', 'sid', '3P', 'Lee', 'PAUSED', day, 7],
+  ['skip', 'skip1', '3P', 'Lee', 'PAUSED', day, 888],
+  ['orphan', 'skip2', '3P', 'Lee', 'PAUSED', day, 888],
+  ['noVI', 'only-missing', '2P', 'Lee', 'PAUSED', day, ''],
+  ['formula', 'inline', '2P', 'Lee', 'PAUSED', day, 2],
+]);
+const liveRequests = sheet('REQUESTS', requestFields, [
+  ['Alpha', 'a', 'EAST', 'ONGOING'], [' ALPHA ', 'a2', 'east', 'DONE'],
+  ['Beta', 'other', 'HQ', 'DONE'], ['Alpha', 'skip', '', 'DONE'],
+  ['Gamma', 'noVI', 'HQ', 'DONE'], ['=1+2', 'formula', 'HQ', 'DONE'],
+  ['Alpha', 'not-started', 'ZERO', 'TODO'],
+]);
+const longRows = sheet('LONG_TERM_SESSIONS', long, [
+  ['b', 'g1', '3P', 'park', 'COMMITTED', day, 20, 1], // duplicate of backup detail
+  ['c', 'g2', '3P', 'Lee', 'PENDING', day, 900, 1],
+  ['c', 'g3', '2P', 'Lee', 'COMMITTED', day, 6, 2], // partial backup
+  ['d', 'g4', '2P', 'Lee', 'COMMITTED', day, 12, 1], // no detail
+]);
+const weights = sheet('CONFIG', ['근무비율', '작업자'], [[0.5, 'Kim'], ['', 'Lee']]);
+const rawArchive = archive('WORK_SESSIONS', raw, [
+  ['b', 's5', '3P', 'Park', 'PAUSED', day, 20],
+  ['a', 's1', '3P', 'Kim', 'PAUSED', end, 999],
+  ['a', 'active', '3P', 'Kim', 'PAUSED', day, 999],
+  ['c', 's6', '2P', 'Lee', 'PAUSED', day, 1],
+]);
+rawArchive.data.push(['key', 'foreign-book', 'a', 's7', '3P', 'Lee', 'PAUSED', day, 500]);
+books.set(liveId, book(liveRequests, series, longRows, weights));
+books.set(newId, book(rawArchive, archive('REQUESTS', requestFields, [
+  ['alpha', 'b', 'WEST'], ['alpha', 'c', 'SOUTH'], ['Wrong', 'a', 'OLD'],
+])));
+books.set(oldId, book(sheet('REQUESTS', requestFields, [['Alpha', 'd', 'NORTH']]),
+  sheet('WORK_SESSIONS', raw, [['b', 's5', '3P', 'Park', 'PAUSED', day, 555]])));
+ctx.refreshBrandNodeBenchmark();
+const dashboard = report.getSheetByName('Brand × Node'), data = report.getSheetByName('Brand-Node Data');
+assert.deepEqual(report.getSheets().map(s => s.name), ['Overview', 'Node-level Breakdown', 'Brand-Node Data', 'Brand × Node']);
+assert.equal(JSON.stringify([overview.grid, detail.grid]), saved);
+assert.equal(dashboard.link, 'https://docs.google.com/spreadsheets/d/' + report.getId() + '/export?format=xlsx');
+assert.equal(dashboard.filter.row, 7);
+assert.equal(data.filter.row, 1);
+assert.equal(dashboard.grid[3][0], 6);
+assert.equal(dashboard.grid[3][4], 1);
+assert.deepEqual(dashboard.grid[6].slice(7), ['EAST', 'HQ', 'NORTH', 'SOUTH', 'WEST', 'ZERO']);
+assert.deepEqual(dashboard.grid[7], ['Alpha', '전체', 4, 14, 14 / 6, 'WEST', 'SOUTH', 15, '', 12, 6, 20, '']);
+assert.deepEqual(dashboard.grid[8].slice(7), [10, '', '', '', 20, '']);
+assert.deepEqual(dashboard.grid[9].slice(7), [5, '', 12, 6, '', '']);
+assert.deepEqual(data.grid.find(r => r[1] === 'EAST'), [
+  'Alpha', 'EAST', 15, 2, 30, 20, 10, 10, 5, 13.5, 15 / 13.5 - 1, 4, 2, 2, 3, 1, day, '2026-12-01',
+]);
+assert.equal(data.grid.find(r => r[0] === 'Beta')[2], 7);
+assert.equal(data.grid.find(r => r[0] === 'Gamma')[2], '');
+assert.ok(data.grid.some(r => r[0] === "'=1+2"));
+assert.equal(ctx.bnDay_(25570.75), '1970-01-02');
+const prior = JSON.stringify([dashboard.grid, data.grid]);
+ctx.refreshBrandNodeBenchmark();
+assert.equal(JSON.stringify([dashboard.grid, data.grid]), prior);
+weights.data[0][0] = 1.1;
+assert.throws(() => ctx.refreshBrandNodeBenchmark(), /근무비율/);
+weights.data[0][0] = 0.5;
+bnLinks.operating = report.getId();
+assert.throws(() => ctx.refreshBrandNodeBenchmark(), /중복/);
+bnLinks.operating = liveId;
+bnLinks.backups = [newId, newId];
+assert.throws(() => ctx.refreshBrandNodeBenchmark(), /중복/);
+bnLinks.backups = [newId, oldId];
+assert.equal(JSON.stringify([dashboard.grid, data.grid]), prior);
+assert.equal(lockHeld, false);
+
+// Scale beyond the default sheet width, shrink back, then test a fresh standalone installation.
+const n = 1100;
+books.set(liveId, book(
+  sheet('REQUESTS', requestFields, Array.from({length:n}, (_, i) => ['Many', 'r' + i, 'N' + i])),
+  sheet('WORK_SESSIONS', raw, Array.from({length:n}, (_, i) => ['r' + i, 'id' + i, '3P', 'Worker', 'PAUSED', day, i]))
+));
+books.set(newId, book(sheet('REQUESTS', requestFields, [])));
+books.set(oldId, book(sheet('REQUESTS', requestFields, [])));
+ctx.refreshBrandNodeBenchmark();
+assert.equal(dashboard.grid[6].length, n + 7);
+assert.equal(data.grid.length, n + 1);
+assert.equal(dashboard.grid[7][4], ''); // zero denominator
+books.set(liveId, book(liveRequests, sheet('WORK_SESSIONS', raw, [])));
+ctx.refreshBrandNodeBenchmark();
+assert.equal(data.grid.length, 1);
+assert.equal(dashboard.grid.length, 8);
+assert.deepEqual(dashboard.grid[6].slice(7), ['EAST', 'HQ', 'ZERO']);
+assert.ok(!dashboard.filter && !data.filter);
+assert.equal(JSON.stringify([overview.grid, detail.grid]), saved);
+const separate = workbook(['Sheet1']);
+const standalone = vm.createContext({
+  SpreadsheetApp: { ...ctx.SpreadsheetApp, getActiveSpreadsheet: () => separate },
+  Utilities: ctx.Utilities, LockService: ctx.LockService, Date,
+});
+vm.runInContext(benchmarkCode, standalone);
+assert.throws(() => standalone.refreshBrandNodeBenchmark(), /운영 스프레드시트/);
+Object.assign(vm.runInContext('BRAND_NODE_LINKS', standalone), bnLinks);
+standalone.refreshBrandNodeBenchmark();
+assert.equal(separate.getSheets().length, 3);
+separate.getSheetByName('Brand-Node Data').grid[0][0] = 'Manual data';
+assert.throws(() => standalone.refreshBrandNodeBenchmark(), /다른 내용/);
+assert.equal(separate.getSheetByName('Brand-Node Data').grid[0][0], 'Manual data');
+assert.equal(lockHeld, false);
+console.log('PASS all-node VI/HC, archives, KST, weights, original tabs, Excel link, standalone and repeat refresh');

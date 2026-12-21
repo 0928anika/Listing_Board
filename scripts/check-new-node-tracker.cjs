@@ -72,7 +72,7 @@ function workbook(initialNames) {
       getSheetId: () => id, getIndex: () => 1 + tabs.indexOf(tab),
       setName(n) { tab.name = n; return tab; }, getMaxColumns: () => columns, getMaxRows: () => rowCount,
       insertRowsAfter(at, n) { assert.equal(at, rowCount); rowCount += n; },
-      getLastColumn: () => Math.max(0, ...tab.grid.map(r => r?.length || 0)),
+      getLastColumn: () => tab.grid.reduce((max, r) => Math.max(max, r.length), 0),
       setFrozenColumns(n) { tab.frozen = n; }, setTabColor() {}, getFilter: () => tab.filter,
       insertColumnsAfter(at, n) { assert.equal(at, columns); columns += n; },
       getLastRow: () => tab.grid.length, getCharts: () => [], getImages: () => [], getDrawings: () => [],
@@ -104,6 +104,10 @@ function workbook(initialNames) {
             return range;
           },
           setValue(v) { (tab.grid[row - 1] ||= [])[col - 1] = v; return range; },
+          mergeAcross() {
+            for (let i = 0; i < h; i++) tab.getRange(row + i, col, 1, w).merge();
+            return range;
+          },
           merge() {
             assert.ok(!tab.frozen || col > tab.frozen || col + w - 1 <= tab.frozen);
             assert.ok(!tab.merges.some(([y, x, span]) => y === row && x < col + w && col < x + span));
@@ -333,3 +337,126 @@ assert.throws(() => standalone.refreshBrandNodeBenchmark(), /다른 내용/);
 assert.equal(separate.getSheetByName('Brand-Node Data').grid[0][0], 'Manual data');
 assert.equal(lockHeld, false);
 console.log('PASS all-node VI/HC, archives, KST, weights, original tabs, Excel link, standalone and repeat refresh');
+
+// 12/14 오픈 전 3개 노드 리포트. 기존 탭은 변경하지 않고 이 두 탭만 갱신해야 합니다.
+const launchCode = fs.readFileSync('new-node-tracker/NodeLaunchReport.gs', 'utf8');
+vm.runInContext(launchCode, ctx);
+const launchRequestFields = ['Request ID', 'Node', 'Request Type', 'Status', 'Requested At', 'Started At',
+  'Completed At', 'Brand', 'Requestor', 'Archive Status', 'Archived Task Rows'];
+const launchSessionFields = ['Request ID', 'Session ID', 'Worker', 'Stage', 'Status', 'Started At', 'Ended At'];
+const launchLongFields = ['Request ID', 'Aggregate ID', 'Worker', 'Stage', 'Status', 'First Started At',
+  'Last Ended At', 'Work Date'];
+const launchRequests = sheet('REQUESTS', launchRequestFields, [
+  ['A', 'NC_CW', combined, 'DONE', '2026-12-01 09:00', '2026-12-01 12:00', '2026-12-02 18:00', 'Alpha', 'AM1'],
+  ['B', 'NC_CW', twoP, 'DONE', '2026-12-02 09:00', '2026-12-02 12:00', '2026-12-03 09:00', 'Beta', 'AM2'],
+  ['C', 'NC_IC', twoP, 'DONE', '2026-12-02 16:00', '', new Date('2026-12-13T14:59:59Z'), 'Gamma', 'AM3'],
+  ['E', 'NC_IC', twoP, 'DONE', '2026-12-01', '', new Date('2026-12-13T15:00:00Z')],
+  ['F', 'SAVE_NW', twoP, 'ONGOING', '2026-12-01', '', '2026-12-13'],
+  ['G', 'SAVE_NW', twoP, 'DONE', '2026-12-01', '', ''],
+  ['H', 'NC_CW', '3P Listing', 'DONE', '2026-12-01', '', '2026-12-12'],
+  ['I', 'OTHER', combined, 'DONE', '2026-12-01', '', '2026-12-12'],
+]);
+const launchLive = book(launchRequests, sheet('3P_TASKS', threeFields, [
+  valid('A', 'a1', 'shirt'), ['A', 'a2', 'pants', true, false, 'VALID'],
+  ['A', 'a3', 'hat', true, true, 'INVALID'],
+]), sheet('2P_TASKS', twoFields, [
+  ['B', 'b1', '0001', true, 'VALID'], ['B', 'b2', '0001', true, 'VALID'], ['B', 'b3', '0001', false, 'VALID'],
+  ['C', 'c1', '0002', true, 'VALID'], ['C', 'c2', '0002', true, 'INVALID'],
+]), sheet('WORK_SESSIONS', launchSessionFields, [
+  ['A', 'a1', 'Kim', '3P', 'PAUSED', '2026-12-01 14:00', '2026-12-01 19:00'],
+  ['A', 'a2', ' KIM ', '2P', 'PAUSED', '2026-12-02 09:00', '2026-12-02 18:00'],
+  ['A', 'a3', 'Crawl', 'CRAWL', 'PAUSED', '2026-12-01 12:00', '2026-12-01 13:00'],
+  ['A', 'a4', 'Active', '2P', 'ACTIVE', '2026-12-01 11:00', '2026-12-01 15:00'],
+  ['B', 'b1', 'Kim', '2P', 'PAUSED', '2026-12-02 14:00', '2026-12-02 17:00'],
+  ['B', 'b2', 'Park', '2P', 'PAUSED', '2026-12-03 08:00', '2026-12-03 09:00'],
+]), sheet('LONG_TERM_SESSIONS', launchLongFields, [
+  ['C', 'c1', 'Kim', '2P', 'COMMITTED', '2026-12-04 09:00', '2026-12-04 11:00', '2026-12-04'],
+  ['C', 'c2', 'temp', '2P', 'PENDING', '2026-12-04 01:00', '2026-12-04 16:00', '2026-12-04'],
+  ['A', 'long1', 'kim', '3P', 'COMMITTED', '2026-12-01 10:00', '2026-12-01 19:00', '2026-12-01'],
+]));
+const launchArchiveRequest = archive('REQUESTS', launchRequestFields, [
+  ['D', 'SAVE_NW', combined, 'DONE', '2026. 12. 5. 오전 9:00:00', '', '2026. 12. 10. 오후 5:00:00',
+    'Delta', 'AM4', 'ARCHIVED', 1],
+  ['F', 'SAVE_NW', twoP, 'DONE', '2026-12-01', '', '2026-12-13'],
+]);
+const launchArchiveTasks = archive('3P_TASKS', threeFields, [
+  valid('A', 'a1', 'shirt'), valid('A', 'a2', 'pants'), valid('A', 'a3', 'hat'), valid('A', 'a4', 'cap'),
+]);
+launchArchiveTasks.data.push(['k', 'foreign-sheet', ...valid('A', 'other', 'other')]);
+const launchArchive = book(launchArchiveRequest, launchArchiveTasks, archive('WORK_SESSIONS', launchSessionFields, [
+  ['D', 'd1', 'Lee', '3P', 'PAUSED', '2026-12-07 10:00', '2026-12-07 13:00'],
+  ['D', 'd2', 'Park', '2P', 'PAUSED', '2026-12-10 10:00', '2026-12-10 16:00'],
+  ['A', 'a1', 'old worker', '3P', 'PAUSED', '2026-12-01 11:00', '2026-12-01 14:00'],
+]));
+const launchOld = book(sheet('CRAWL_3P_TASKS', threeFields, [valid('D', 'd1', 'outfit')]));
+books.set(liveId, launchLive);
+books.set(newId, launchArchive);
+books.set(oldId, launchOld);
+const existingTabs = report.getSheets().map(s => JSON.stringify(s.grid));
+const opening = ctx.nlTime_('2026-12-14');
+assert.equal(opening, Date.parse('2026-12-13T15:00:00Z'));
+assert.equal(ctx.nlTime_('2026-02-30'), null);
+assert.equal(ctx.nlTime_(ctx.nlSerial_(opening)), opening);
+const launch = () => ctx.nlBuild_(ctx.trackerSources_(report.getId()), opening);
+const res = launch();
+assert.equal(res.excluded, 1);
+assert.equal(res.total.count, 4);
+assert.equal(res.total.vi, 6);
+assert.equal(res.total.workers, 3);
+assert.equal(res.total.days, 6);
+const [cw, ic, nw] = res.nodes;
+assert.deepEqual([cw.count, cw.combined, cw.only, cw.vi, cw.workers, cw.days, cw.elapsed, cw.before],
+  [2, 2, 2, 4, 2, 3, 3, 11]);
+assert.equal(cw.start, ctx.nlTime_('2026-12-01 14:00'));
+assert.deepEqual([cw.lead, cw.sum, cw.per, cw.pooled], [48, 57, 720, 855]);
+assert.deepEqual([ic.count, ic.vi, ic.before, ic.days, ic.elapsed, ic.workers], [1, 1, 1, 1, 10, 1]);
+assert.deepEqual([nw.count, nw.vi, nw.workers, nw.days, nw.elapsed, nw.lead], [1, 1, 2, 2, 4, 128]);
+assert.equal(res.detail.find(r => r[1] === 'G')[2], '제외');
+assert.equal(res.detail.find(r => r[1] === 'A')[13], 990);
+assert.equal(res.detail.find(r => r[1] === 'D')[17], 'Lee, Park');
+ctx.refreshNodeLaunchReport();
+const lo = report.getSheetByName('Launch Overview'), ld = report.getSheetByName('Launch Details');
+assert.equal(lo.grid[4][0], 6);
+assert.equal(lo.grid[4][30], 3);
+assert.equal(lo.grid[8][53], 4);
+assert.equal(lo.grid[14][22], 48);
+assert.equal(lo.grid[14][30], 720);
+assert.equal(lo.grid[21][51], '1분 미만');
+assert.equal(ld.filter.h, 6);
+const snapshotLaunch = () => JSON.stringify([lo.grid, ld.grid]);
+const firstLaunch = snapshotLaunch();
+ctx.refreshNodeLaunchReport();
+assert.equal(snapshotLaunch(), firstLaunch);
+launchArchiveRequest.data[0][meta.length + 10] = 2;
+assert.throws(() => ctx.refreshNodeLaunchReport(), /백업 태스크/);
+assert.equal(snapshotLaunch(), firstLaunch);
+launchArchiveRequest.data[0][meta.length + 10] = 1;
+launchRequests.data[1][4] = '';
+const partial = launch().nodes[0];
+assert.equal(partial.am, cw.am);
+assert.equal(partial.lead, null);
+assert.equal(partial.per, null);
+launchRequests.data[1][4] = '2026-12-02 09:00';
+launchRequests.data.push(['J', 'NC_IC', twoP, 'DONE', '2026-12-10 08:00', '2026-12-10 10:00', '2026-12-10 12:00']);
+const noTask = launch();
+assert.equal(noTask.nodes[1].vi, null);
+assert.equal(noTask.total.vi, null);
+assert.equal(noTask.nodes[1].per, null);
+assert.equal(noTask.detail.find(r => r[1] === 'J')[7], ctx.nlSerial_(ctx.nlTime_('2026-12-10 10:00')));
+launchRequests.data.pop();
+const backupRecords = launchRequests.data.splice(0);
+books.set(newId, book(sheet('REQUESTS', launchRequestFields, [])));
+ctx.refreshNodeLaunchReport();
+assert.equal(ld.grid.length, 1);
+assert.equal(ld.filter, null);
+assert.equal(lo.grid[4][0], 0);
+assert.equal(lo.grid[14][30], '—');
+assert.equal(report.getSheets().length, existingTabs.length + 2);
+assert.deepEqual(report.getSheets().slice(0, existingTabs.length).map(s => JSON.stringify(s.grid)), existingTabs);
+launchRequests.data.push(...backupRecords);
+books.set(newId, launchArchive);
+ld.grid[0][0] = 'Do not overwrite';
+assert.throws(() => ctx.refreshNodeLaunchReport(), /다른 자료/);
+assert.equal(ld.grid[0][0], 'Do not overwrite');
+assert.equal(lockHeld, false);
+console.log('PASS launch cutoff, dedup, actual workers, parallel lead times, timeline, detail refresh and preservation');

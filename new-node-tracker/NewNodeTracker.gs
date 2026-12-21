@@ -19,6 +19,9 @@ function onOpen() {
   if (typeof refreshBrandNodeBenchmark === 'function') {
     menu.addItem('브랜드별 노드 비교 새로고침', 'refreshBrandNodeBenchmark');
   }
+  if (typeof refreshNodeLaunchReport === 'function') {
+    menu.addItem('신규 노드 오픈 리포트 새로고침', 'refreshNodeLaunchReport');
+  }
   menu.addToUi();
 }
 

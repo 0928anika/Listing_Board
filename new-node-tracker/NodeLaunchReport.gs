@@ -5,6 +5,7 @@ const NL_OVERVIEW = 'Launch Overview';
 const NL_DETAIL = 'Launch Details';
 const NL_NODES = ['NC_CW', 'NC_IC', 'SAVE_NW'];
 const NL_HOUR = 3600000, NL_DAY = 24 * NL_HOUR;
+const NL_MINUTES_PER_DAY = 1440;
 const NL_EPOCH = Date.UTC(1899, 11, 30) - 9 * NL_HOUR;
 
 function refreshNodeLaunchReport() {
@@ -59,6 +60,17 @@ function nlTime_(v) {
 
 function nlSerial_(t) { return t == null ? '' : (t - NL_EPOCH) / NL_DAY; }
 function nlDay_(t) { return Math.floor(nlSerial_(t)); }
+// KST 날짜 일련번호 2가 월요일입니다. 완료일·오픈일은 여유 근무일에 포함하지 않습니다.
+function nlWeekday_(day) { return (day + 5) % 7 < 5; }
+function nlSlack_(done, opening) {
+  if (done == null) return null;
+  const begin = nlDay_(done) + 1, end = nlDay_(opening);
+  const weeks = Math.floor(Math.max(0, end - begin) / 7);
+  let days = weeks * 5;
+  for (let d = begin + weeks * 7; d < end; d++) if (nlWeekday_(d)) days++;
+  return days;
+}
+
 function nlSafe_(v) {
   const s = String(v == null ? '' : v).trim();
   return s.startsWith('=') ? "'" + s : s;
@@ -78,19 +90,66 @@ function nlRead_(src, tab, fields, visit) {
     }
   });
   for (let start = 2; start <= last; start += 2500) {
-    sheet.getRange(start, 1, Math.min(2500, last - start + 1), width).getValues().forEach(row => {
+    const rows = sheet.getRange(start, 1, Math.min(2500, last - start + 1), width).getValues();
+    const idCol = h['Request ID'];
+    // 태스크의 Request ID도 표시값으로 읽으므로 숫자에 REQ-000 서식을 적용한 경우를 맞춥니다.
+    const ids = rows.some(row => typeof row[idCol] === 'number')
+      ? sheet.getRange(start, idCol + 1, rows.length, 1).getDisplayValues() : null;
+    rows.forEach((row, i) => {
       const value = key => row[h[key]];
       if (archived && String(value('Source Spreadsheet ID')).trim() !== src.liveId) return;
-      const id = String(value('Request ID') || '').trim();
+      const id = String(ids ? ids[i][0] : row[idCol] || '').trim();
       if (id) visit(id, value);
     });
   }
 }
 
+// 빈 셀은 미확인, 숫자 0은 확인된 실적입니다. 오류나 음수는 완료 수로 쓰지 않습니다.
+function nlCount_(value) {
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(s)) return null;
+    value = Number(s.replace(/,/g, ''));
+  }
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+// 두 요청 유형 모두 2P가 마지막 단계입니다. 3P와 2P를 더하면 중복됩니다.
+function nlRequestVI_(r, v, label) {
+  const two = nlCount_(v('2P Completed VI')), three = nlCount_(v('3P Completed VI'));
+  const total = nlCount_(v('Total VI')), completed = nlCount_(v('Completed VI'));
+  const combined = r.type === COMBINED_TYPE;
+  const conflict = combined && three != null && two != null && three < two;
+  let count = two, field = '2P Completed VI';
+  if (two == null || conflict) {
+    count = completed;
+    field = 'Completed VI';
+  }
+  // 완료 열이 없는 구형 DONE 사본만 Total VI로 보완합니다.
+  const blank = key => v(key) == null || String(v(key)).trim() === '';
+  if (count == null && blank('2P Completed VI') && blank('Completed VI') &&
+      (!combined || three == null || three === total)) {
+    count = total;
+    field = 'Total VI';
+  }
+  if (count == null || (combined && three != null && count > three)) return;
+  r.vi = count;
+  r.viSource = label + ' / ' + field;
+  if (field === 'Total VI') r.notes.push('완료 열 누락 · DONE 총량 사용');
+  if (total != null && total !== count) r.notes.push('완료 VI와 Total VI 상이');
+}
+
 function nlBuild_(sources, opening) {
   const requests = new Map(), seen = new Set(), exceptions = [];
   sources.forEach(src => nlRead_(src, 'REQUESTS', ['Status', 'Node', 'Request Type', 'Completed At'], (id, v) => {
-    if (seen.has(id)) return;
+    if (seen.has(id)) {
+      // 운영 요청의 VI가 비었을 때만 동일 완료 건의 백업 수치로 보완합니다.
+      const prior = requests.get(id);
+      if (prior && prior.vi == null && String(v('Status')).trim().toUpperCase() === 'DONE' &&
+          String(v('Node')).trim().toUpperCase() === prior.node && String(v('Request Type')).trim() === prior.type &&
+          nlTime_(v('Completed At')) === prior.done) nlRequestVI_(prior, v, src.label);
+      return;
+    }
     seen.add(id); // 운영본에서 재오픈된 요청을 이전 DONE 사본으로 대체하지 않습니다.
     const node = String(v('Node')).trim().toUpperCase(), type = String(v('Request Type')).trim();
     if (!NL_NODES.includes(node) || ![COMBINED_TYPE, TWO_P_TYPE].includes(type) ||
@@ -98,7 +157,7 @@ function nlBuild_(sources, opening) {
     const done = nlTime_(v('Completed At')), am = nlTime_(v('Requested At'));
     if (done >= opening || (done == null && am >= opening)) return;
     const r = { id, node, type, done, am, source: src.label, brand: v('Brand'), requestor: v('Requestor'),
-      fallback: nlTime_(v('Started At')), start: null, vi: 0, tasks: new Set(), workers: new Map(),
+      fallback: nlTime_(v('Started At')), start: null, vi: null, viSource: '', workers: new Map(),
       days: new Set(), notes: [], expected: v('Archive Status') === 'ARCHIVED'
         ? Number(String(v('Archived Task Rows') || 0).replace(/,/g, '')) : 0 };
     if (done == null) {
@@ -107,17 +166,28 @@ function nlBuild_(sources, opening) {
       return;
     }
     if (am == null || am > done) { r.am = null; r.notes.push('AM 요청일 확인 필요'); }
+    nlRequestVI_(r, v, src.label);
     requests.set(id, r);
   }));
-  if (requests.size) {
-    sources.forEach(src => TRACKER_TASK_TABS.forEach(tab => nlTasks_(src, tab, requests)));
-    nlSessions_(sources, requests, opening);
-  }
+  // 백업으로 태스크가 이동했어도 요청 요약이 있으면 태스크 조회·행 수 검사를 생략합니다.
+  const missing = new Map();
   requests.forEach(r => {
-    if (r.tasks.size < r.expected) {
+    if (r.vi != null) return;
+    r.tasks = new Set();
+    r.vi = 0;
+    missing.set(r.id, r);
+  });
+  if (missing.size) sources.forEach(src => TRACKER_TASK_TABS.forEach(tab => nlTasks_(src, tab, missing)));
+  missing.forEach(r => {
+    if (r.tasks.size && r.tasks.size < r.expected) {
       throw Error(r.id + ' 백업 태스크 ' + r.expected + '건 중 ' + r.tasks.size + '건만 확인했습니다. 백업 링크를 확인하세요.');
     }
-    if (!r.tasks.size) { r.vi = null; r.notes.push('태스크 미확인'); }
+    if (r.tasks.size) r.viSource = '완료 태스크 직접 집계';
+    else { r.vi = null; r.viSource = '미확인'; r.notes.push('요청 VI 및 태스크 미확인'); }
+    r.tasks.clear();
+  });
+  if (requests.size) nlSessions_(sources, requests, opening);
+  requests.forEach(r => {
     if (r.start == null && r.fallback != null && r.fallback <= r.done && (r.am == null || r.fallback >= r.am)) {
       r.start = r.fallback;
       r.notes.push('요청 시작 시각 사용');
@@ -125,22 +195,22 @@ function nlBuild_(sources, opening) {
     if (r.start == null) r.notes.push('착수일 미확인');
     if (!r.workers.size) r.notes.push('작업자 미확인');
     if (!r.days.size) r.notes.push('세션 작업일 미확인');
-    r.lead = r.am == null ? null : (r.done - r.am) / NL_HOUR;
-    r.tasks.clear();
+    r.lead = r.am == null ? null : (r.done - r.am) / NL_DAY;
   });
   const rows = Array.from(requests.values()).sort((a, b) => NL_NODES.indexOf(a.node) - NL_NODES.indexOf(b.node)
     || a.done - b.done || a.id.localeCompare(b.id));
   const nodes = NL_NODES.map(node => nlSummary_(node, rows.filter(r => r.node === node), opening));
   return { opening, nodes, total: nlSummary_('전체', rows, opening), excluded: exceptions.length,
-    flagged: rows.filter(r => r.notes.length).length, detail: rows.concat(exceptions).map(nlDetailRow_) };
+    flagged: rows.filter(r => r.notes.length).length, detail: rows.concat(exceptions).map(r => nlDetailRow_(r, opening)) };
 }
 
-// 최종 VI는 단계별 세션 증분을 더하지 않고 기존 PI·VI 집계와 동일한 완료 태스크를 한 번씩 셉니다.
+// 요청에 쓸 수 있는 수치가 없을 때만 기존 PI·VI 집계와 동일한 완료 태스크를 한 번씩 셉니다.
 function nlTasks_(src, tab, requests) {
   const two = tab === '2P_TASKS';
   const fields = ['Request ID', 'VI Status', '2P Completed'];
   if (!two) fields.push('3P Completed');
-  trackerRead_(src, tab, fields, (row, h, id, label, line) => {
+  const source = src.prefix && !src.tabs.has(src.prefix + tab) ? { ...src, prefix: '' } : src;
+  trackerRead_(source, tab, fields, (row, h, id, label, line) => {
     const r = requests.get(id);
     const get = name => (row[h[name]] || '').trim();
     const key = get('Archive Key'), prefix = tab + '|' + id + '|';
@@ -204,26 +274,29 @@ function nlSummary_(node, rows, opening) {
   // 확인된 최초 날짜는 남기되 누락 시각이 필요한 시간 지표는 계산하지 않습니다.
   const completeAM = am != null && rows.every(r => r.am != null);
   const completeStart = start != null && rows.every(r => r.start != null || (r.am != null && r.am >= start));
+  const knownVI = combined + only, missingVI = rows.filter(r => r.vi == null).length;
   if (rows.some(r => r.vi == null && r.type === COMBINED_TYPE)) combined = null;
   if (rows.some(r => r.vi == null && r.type === TWO_P_TYPE)) only = null;
   const vi = combined == null || only == null ? null : combined + only;
-  const lead = completeAM ? (done - am) / NL_HOUR : null;
-  return { node, count: rows.length, workers: workers.size || null, days: days.size || null, vi, combined, only,
-    am, start, done, lead, sum: completeAM ? sum : null, per: vi && lead != null ? lead * 60 / vi : null,
-    pooled: vi && completeAM ? sum * 60 / vi : null,
+  const lead = completeAM ? (done - am) / NL_DAY : null;
+  return { node, count: rows.length, workers: workers.size || null, days: days.size || null, vi, combined, only, knownVI, missingVI,
+    am, start, done, lead, sum: completeAM ? sum : null, per: vi && lead != null ? lead * NL_MINUTES_PER_DAY / vi : null,
+    pooled: vi && completeAM ? sum * NL_MINUTES_PER_DAY / vi : null,
     elapsed: completeStart ? nlDay_(done) - nlDay_(start) + 1 : null,
-    before: done == null ? null : nlDay_(opening) - nlDay_(done) };
+    slack: nlSlack_(done, opening) };
 }
 
-function nlDetailRow_(r) {
+function nlDetailRow_(r, opening) {
   const valid = r.done != null, lead = r.lead;
   return [r.node, nlSafe_(r.id), valid ? '포함' : '제외', valid && r.vi != null ? r.vi : '',
     r.workers.size || '', r.days.size || '', nlSerial_(r.am), nlSerial_(r.start), nlSerial_(r.done),
     r.start == null ? '' : nlDay_(r.done) - nlDay_(r.start) + 1,
-    r.am == null || r.start == null ? '' : (r.start - r.am) / NL_HOUR,
-    r.start == null ? '' : (r.done - r.start) / NL_HOUR, lead == null ? '' : lead, r.vi && lead != null ? lead * 60 / r.vi : '',
+    r.am == null || r.start == null ? '' : (r.start - r.am) / NL_DAY,
+    r.start == null ? '' : (r.done - r.start) / NL_DAY, lead == null ? '' : lead,
+    r.vi && lead != null ? lead * NL_MINUTES_PER_DAY / r.vi : '',
     r.type === COMBINED_TYPE ? '3P + 2P' : '2P Only', nlSafe_(r.brand), nlSafe_(r.requestor),
-    nlSafe_(Array.from(r.workers.values()).sort().join(', ')), r.source, r.notes.join(' · ')];
+    nlSafe_(Array.from(r.workers.values()).sort().join(', ')), r.source, r.notes.join(' · '), r.viSource,
+    valid ? nlSlack_(r.done, opening) : ''];
 }
 
 function nlPrepare_(sheet, height, width) {
@@ -243,8 +316,8 @@ function nlPrepare_(sheet, height, width) {
 
 function nlDetail_(sheet, rows) {
   const titles = ['Node', 'Request ID', '집계 여부', '최종 VI', '작업자 수', '작업일 수', 'AM 요청', '최초 작업',
-    '최종 완료', '소요일', '착수 대기(h)', '착수~완료(h)', '리드타임(h)', '분/VI', '요청 유형', '브랜드',
-    '요청 AM', '작업자 명단', '요청 원본', '확인 사항'];
+    '최종 완료', '작업 리드타임(일)', '착수 대기(일)', '착수~완료(일)', '총 리드타임(일)', '분/VI', '요청 유형', '브랜드',
+    '요청 AM', '작업자 명단', '요청 원본', '확인 사항', 'VI 출처', '여유 근무일'];
   const n = rows.length, w = titles.length;
   const area = nlPrepare_(sheet, n + 1, w);
   sheet.setTabColor('#3874bd');
@@ -254,9 +327,11 @@ function nlDetail_(sheet, rows) {
   sheet.setColumnWidths(1, w, 116);
   sheet.setColumnWidth(2, 156);
   sheet.setColumnWidths(7, 3, 172);
+  sheet.setColumnWidths(10, 4, 148);
   sheet.setColumnWidth(16, 176);
   sheet.setColumnWidth(18, 280);
   sheet.setColumnWidth(20, 305);
+  sheet.setColumnWidth(21, 235);
   area.setValues([titles, ...rows]).setFontColor('#1e354e');
   sheet.getRange(1, 1, 1, w).setBackground('#16334d').setFontColor('#ffffff').setFontWeight('bold');
   if (!n) return;
@@ -268,7 +343,8 @@ function nlDetail_(sheet, rows) {
   sheet.getRange(2, 4, n, 1).setFontWeight('bold').setFontColor('#116754');
   sheet.getRange(2, 7, n, 3).setNumberFormat('yyyy-mm-dd hh:mm');
   sheet.getRange(2, 11, n, 4).setNumberFormat('#,##0.00');
-  sheet.getRange(2, 16, n, 5).setHorizontalAlignment('left').setWrap(true);
+  sheet.getRange(2, 16, n, 6).setHorizontalAlignment('left').setWrap(true);
+  sheet.getRange(2, 22, n, 1).setNumberFormat('0"일"');
   area.createFilter();
 }
 
@@ -277,7 +353,7 @@ function nlOverview_(sheet, result) {
   const ink = '#0d1b2c', card = '#172b42', alt = '#132439', header = '#223b55';
   const white = '#f1f6fc', muted = '#b3c7dd', mint = '#79e3cc', amber = '#ffca84';
   const wait = '#d9a35d', active = '#3a8bef', ready = '#28b7a3';
-  const integer = '#,##0', hours = '#,##0.00', date = 'mm/dd', empty = '—';
+  const integer = '#,##0', decimal = '#,##0.00', date = 'mm/dd', empty = '—';
   const area = nlPrepare_(sheet, 30, 60);
   area.setBackground(ink).setFontColor(white);
   sheet.setTabColor(ready);
@@ -301,8 +377,11 @@ function nlOverview_(sheet, result) {
   block(1, 41, 20, 'OPEN    ' + NODE_LAUNCH_DATE.replace(/-/g, '.'), mint, 14, true).setBackground('#123e40');
   block(2, 1, 60, 'NC_CW     /     NC_IC     /     SAVE_NW        ·        오픈일 00시 이전 완료 요청 기준     (한국 시간)', muted)
     .setHorizontalAlignment('left');
+  const showVI = n => !n.missingVI ? n.vi : n.missingVI === n.count ? '미확인' :
+    n.knownVI.toLocaleString('en-US') + ' 이상';
   [
-    ['최종 완료 VI', total.vi, integer], ['완료 요청', total.count, '#,##0"건"'],
+    [total.missingVI ? '확인된 VI · 미확인 요청 ' + total.missingVI + '건' : '최종 완료 VI', showVI(total), integer],
+    ['완료 요청', total.count, '#,##0"건"'],
     ['중복 제외 작업 인원', total.workers, '#,##0"명"'], ['마지막 완료', total.done == null ? null : nlSerial_(total.done), 'mm/dd hh:mm'],
   ].forEach(([label, value, format], i) => {
     const x = i * 15 + 1, bg = i === 0 ? '#134642' : i % 2 ? card : header;
@@ -335,54 +414,55 @@ function nlOverview_(sheet, result) {
   }
 
   const asDate = t => t == null ? null : nlSerial_(t);
-  title(7, '01    노드별 완료 실적', '소요일은 최초 작업부터 완료까지 양 끝 날짜 포함    ·    작업일은 세션 종료일 중복 제외');
+  title(7, '01    노드별 완료 실적', '작업 리드타임은 최초 작업일과 완료일을 포함한 일수    ·    작업일은 세션 종료일 중복 제외');
   table(8, [
     [6, '노드', n => n.node], [6, 'AM 최초 요청', n => asDate(n.am), date],
     [6, '최초 작업', n => asDate(n.start), date], [6, '최종 완료', n => asDate(n.done), date],
-    [4, '소요일', n => n.elapsed, '0"일"'], [4, '작업일', n => n.days, '0"일"'],
+    [6, '작업 리드타임', n => n.elapsed, '0"일"'], [4, '작업일', n => n.days, '0"일"'],
     [4, '인원', n => n.workers, '0"명"'], [5, '완료 요청', n => n.count, integer],
-    [6, '3P + 2P VI', n => n.combined, integer], [6, '2P Only VI', n => n.only, integer],
-    [7, '최종 VI', n => n.vi, integer, mint],
+    [5, '3P + 2P VI', n => n.combined, integer], [5, '2P Only VI', n => n.only, integer],
+    [7, '최종 VI', showVI, integer, mint],
   ]);
-  title(13, '02    리드타임 비교', '총 시간은 최초 AM 요청부터 마지막 완료까지    ·    요청별 합계에는 병행한 시간도 각각 포함');
+  title(13, '02    리드타임 비교', '총 리드타임은 최초 AM 요청부터 최종 완료까지의 경과일    ·    24시간을 1일로 환산');
   table(14, [
     [6, '노드', n => n.node],
-    [8, '착수 대기(h)', n => n.lead == null || n.elapsed == null ? null : (n.start - n.am) / NL_HOUR, hours],
-    [8, '착수~완료(h)', n => n.elapsed == null ? null : (n.done - n.start) / NL_HOUR, hours],
-    [8, '총 리드타임(h)', n => n.lead, hours, mint], [7, '1 VI당(분)', n => n.per, hours, mint],
-    [9, '요청별 합계(h)', n => n.sum, hours], [7, '합산 분/VI', n => n.pooled, hours],
-    [7, '완료 시점', n => n.before, '"D-"0', amber],
+    [8, '착수 대기(일)', n => n.lead == null || n.elapsed == null ? null : (n.start - n.am) / NL_DAY, decimal],
+    [8, '착수~완료(일)', n => n.elapsed == null ? null : (n.done - n.start) / NL_DAY, decimal],
+    [8, '총 리드타임(일)', n => n.lead, decimal, mint], [7, '1 VI당(분)', n => n.per, decimal, mint],
+    [9, '요청별 합계(일)', n => n.sum, decimal], [7, '합산 분/VI', n => n.pooled, decimal],
+    [7, '완료 일시', n => asDate(n.done), 'mm/dd hh:mm', amber],
   ]);
 
-  block(19, 1, 24, '03    오픈 준비 일정', white, 13, true).setHorizontalAlignment('left');
+  block(19, 1, 24, '03    오픈 준비 일정   ·   평일 기준', white, 13, true).setHorizontalAlignment('left');
   block(19, 25, 11, '■  착수 대기', amber);
   block(19, 36, 12, '■  착수~완료', '#82baff');
   block(19, 48, 13, '■  완료 후 여유', mint);
-  const origin = Math.min(opening - NL_DAY, ...nodes.map(n => n.am || n.start || n.done || opening));
-  const slots = 42, scale = t => Math.round((t - origin) * slots / (opening - origin));
+  const origin = Math.min(...nodes.map(n => n.am || n.start || n.done || opening));
+  const slots = 42, dates = [];
+  for (let d = nlDay_(origin); d < nlDay_(opening); d++) if (nlWeekday_(d)) dates.push(d);
   block(20, 1, 9, '노드', muted);
-  block(20, 10, 14, nlSerial_(origin), muted).setNumberFormat('mm/dd hh:mm').setHorizontalAlignment('left');
-  block(20, 24, 14, nlSerial_((origin + opening) / 2), muted).setNumberFormat('mm/dd hh:mm');
-  block(20, 38, 14, nlSerial_(opening), muted).setNumberFormat('mm/dd hh:mm').setHorizontalAlignment('right');
-  block(20, 52, 9, '오픈 전 여유', muted);
+  block(20, 10, 14, dates[0] || '', muted).setNumberFormat(date).setHorizontalAlignment('left');
+  block(20, 24, 14, dates.length > 2 ? dates[Math.floor(dates.length / 2)] : '', muted).setNumberFormat(date);
+  block(20, 38, 14, dates.length > 1 ? dates[dates.length - 1] : '', muted).setNumberFormat(date).setHorizontalAlignment('right');
+  block(20, 52, 9, '여유 근무일', muted);
   nodes.forEach((n, i) => {
     const y = 21 + i;
     block(y, 1, 9, n.node, white, 11, true);
-    if (n.lead == null || n.elapsed == null) {
-      block(y, 10, slots, n.count ? '요청일 또는 착수일 확인 필요' : '대상 요청 없음', muted).setBackground(card);
+    if (n.lead == null || n.elapsed == null || !dates.length) {
+      const message = !n.count ? '대상 요청 없음' : !dates.length ? '기간 내 평일 없음' : '요청일 또는 착수일 확인 필요';
+      block(y, 10, slots, message, muted).setBackground(card);
     } else {
-      const a = Math.min(slots - 1, scale(n.am)), b = Math.min(slots - 1, scale(n.start));
-      const c = Math.max(b + 1, scale(n.done));
-      sheet.getRange(y, 10, 1, slots).setBackgrounds([Array.from({ length: slots }, (_, j) =>
-        j < a ? card : j < b ? wait : j < c ? active : ready)]);
+      const first = nlDay_(n.am), started = nlDay_(n.start), last = nlDay_(n.done);
+      sheet.getRange(y, 10, 1, slots).setBackgrounds([Array.from({ length: slots }, (_, j) => {
+        const day = dates[Math.floor((j + 0.5) * dates.length / slots)];
+        return day < first ? card : day < started ? wait : day <= last ? active : ready;
+      })]);
     }
-    const minutes = n.done == null ? null : (opening - n.done) / 60000;
-    const label = minutes == null ? null : minutes < 1 ? '1분 미만' : minutes < 60 ? Math.floor(minutes) + '분' : minutes / 60;
-    block(y, 52, 9, label, mint, 11, true).setNumberFormat('#,##0.0" h"');
+    block(y, 52, 9, n.slack, n.slack === 0 ? amber : mint, 11, true).setNumberFormat('0"일"');
   });
   sheet.getRange(21, 10, 3, slots).setBorder(null, null, null, null, null, true, ink, SpreadsheetApp.BorderStyle.SOLID);
 
-  title(25, '04    비교 요약', '작업자 수는 노드 내 중복 제외    ·    상단 인원은 세 노드 전체에서 중복 제외');
+  title(25, '04    비교 요약', '여유 근무일은 완료 다음 날부터 오픈 전날까지의 월~금만 집계    ·    완료 당일과 주말 제외');
   const candidates = nodes.filter(n => n.vi > 0 && n.per != null);
   const metric = (key, best, digits, unit) => {
     const v = best(...candidates.map(n => n[key]));
@@ -394,7 +474,7 @@ function nlOverview_(sheet, result) {
     : '세 노드의 완료 VI와 요청 시각이 모두 확인되면 최다 완료 노드와 VI당 경과시간이 가장 짧은 노드를 표시합니다.';
   block(26, 1, 60, summary, mint, 11, true).setBackground(card);
   block(27, 1, 60, '1 VI당(분) = 총 경과시간(분) ÷ 최종 VI     ·     합산 분/VI = 각 요청 리드타임 합계(분) ÷ 최종 VI     ·     대기와 휴일을 포함한 경과시간입니다.', muted);
-  block(28, 1, 60, '최종 VI는 VALID 완료 태스크 기준    ·    최초 날짜와 인원은 확인된 기록 기준    ·    3P·2P 작업 기록이 누락되면 인원과 작업일이 적게 표시될 수 있습니다.', muted);
+  block(28, 1, 60, '최종 VI는 REQUESTS의 2P 완료 수 우선    ·    출처는 Launch Details의 VI 출처 열에서 확인    ·    세션 누락 시 작업 인원과 작업일이 적게 표시될 수 있습니다.', muted);
   block(29, 1, 60, 'Launch Details    /    완료일 미확인 제외 ' + result.excluded + '건    ·    보완 또는 확인할 요청 ' +
     result.flagged + '건    ·    갱신 ' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm') + ' KST',
     result.excluded || result.flagged ? amber : muted).setBackground(alt);

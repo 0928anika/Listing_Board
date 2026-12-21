@@ -405,12 +405,15 @@ assert.equal(res.total.vi, 6);
 assert.equal(res.total.workers, 3);
 assert.equal(res.total.days, 6);
 const [cw, ic, nw] = res.nodes;
-assert.deepEqual([cw.count, cw.combined, cw.only, cw.vi, cw.workers, cw.days, cw.elapsed, cw.before],
-  [2, 2, 2, 4, 2, 3, 3, 11]);
+assert.deepEqual([cw.count, cw.combined, cw.only, cw.vi, cw.workers, cw.days, cw.elapsed, cw.slack],
+  [2, 2, 2, 4, 2, 3, 3, 6]);
 assert.equal(cw.start, ctx.nlTime_('2026-12-01 14:00'));
-assert.deepEqual([cw.lead, cw.sum, cw.per, cw.pooled], [48, 57, 720, 855]);
-assert.deepEqual([ic.count, ic.vi, ic.before, ic.days, ic.elapsed, ic.workers], [1, 1, 1, 1, 10, 1]);
-assert.deepEqual([nw.count, nw.vi, nw.workers, nw.days, nw.elapsed, nw.lead], [1, 1, 2, 2, 4, 128]);
+assert.deepEqual([cw.lead, cw.sum, cw.per, cw.pooled], [2, 57 / 24, 720, 855]);
+assert.deepEqual([ic.count, ic.vi, ic.slack, ic.days, ic.elapsed, ic.workers], [1, 1, 0, 1, 10, 1]);
+assert.deepEqual([nw.count, nw.vi, nw.workers, nw.days, nw.elapsed, nw.lead], [1, 1, 2, 2, 4, 128 / 24]);
+for (const [day, slack] of [[4, 5], [9, 2], [10, 1], [11, 0], [12, 0], [13, 0]]) {
+  assert.equal(ctx.nlSlack_(ctx.nlTime_('2026-12-' + day + ' 08:00'), opening), slack);
+}
 assert.equal(res.detail.find(r => r[1] === 'G')[2], '제외');
 assert.equal(res.detail.find(r => r[1] === 'A')[13], 990);
 assert.equal(res.detail.find(r => r[1] === 'D')[17], 'Lee, Park');
@@ -419,9 +422,13 @@ const lo = report.getSheetByName('Launch Overview'), ld = report.getSheetByName(
 assert.equal(lo.grid[4][0], 6);
 assert.equal(lo.grid[4][30], 3);
 assert.equal(lo.grid[8][53], 4);
-assert.equal(lo.grid[14][22], 48);
+assert.equal(lo.grid[14][22], 2);
 assert.equal(lo.grid[14][30], 720);
-assert.equal(lo.grid[21][51], '1분 미만');
+assert.equal(lo.grid[21][51], 0);
+assert.equal(lo.grid[22][51], 1);
+assert.equal(ld.grid[1][12], 33 / 24);
+assert.equal(ld.grid[1][21], 7);
+assert.ok(![...lo.grid.flat(), ...ld.grid.flat()].some(v => /소요일|\(h\)/.test(String(v))));
 assert.equal(ld.filter.h, 6);
 const snapshotLaunch = () => JSON.stringify([lo.grid, ld.grid]);
 const firstLaunch = snapshotLaunch();
@@ -442,8 +449,53 @@ const noTask = launch();
 assert.equal(noTask.nodes[1].vi, null);
 assert.equal(noTask.total.vi, null);
 assert.equal(noTask.nodes[1].per, null);
+ctx.refreshNodeLaunchReport();
+assert.equal(lo.grid[4][0], '6 이상');
+assert.equal(lo.grid[9][53], '1 이상');
+assert.equal(lo.grid[15][30], '—');
 assert.equal(noTask.detail.find(r => r[1] === 'J')[7], ctx.nlSerial_(ctx.nlTime_('2026-12-10 10:00')));
 launchRequests.data.pop();
+// Archived requests must be reportable even when no task rows remain.
+const summaryFields = ['2P Completed VI', '3P Completed VI', 'Total VI', ...launchRequestFields];
+const summaryLive = sheet('REQUESTS', summaryFields, [
+  ['1,200', 1200, 1200, 'A', 'NC_CW', combined, 'DONE', '2026-12-09', '2026-12-10', '2026-12-11', '', '', 'ARCHIVED', 1500],
+  [0, 0, 99, 'B', 'NC_CW', twoP, 'DONE', '2026-12-09', '2026-12-10', '2026-12-11'],
+  ['', '', 31, 'C', 'NC_IC', twoP, 'DONE', '2026-12-08', '2026-12-09', '2026-12-10'],
+  ['', '', '', 'D', 'SAVE_NW', combined, 'DONE', '2026-12-10', '2026-12-11', '2026-12-11 16:00'],
+  [99, 99, 99, 'F', 'NC_CW', combined, 'ONGOING', '2026-12-08', '', ''],
+]);
+const summaryOld = sheet('ARCHIVE_REQUESTS', [...meta, ...summaryFields], [
+  ['A', liveId, 42, 42, 42, 'A', 'NC_CW', combined, 'DONE', '2026-12-09', '', '2026-12-11'],
+  ['D', liveId, 20, 20, 20, 'D', 'SAVE_NW', combined, 'DONE', '2026-12-10', '', '2026-12-11 16:00'],
+  ['F', liveId, 99, 99, 99, 'F', 'NC_CW', combined, 'DONE', '2026-12-08', '', '2026-12-09'],
+]);
+const taskSentinel = { getName: () => '3P_TASKS', getLastRow() { assert.fail('Unnecessary task read'); } };
+books.set(liveId, book(summaryLive, taskSentinel));
+books.set(newId, book(summaryOld));
+books.set(oldId, book(sheet('REQUESTS', summaryFields, [])));
+ctx.refreshNodeLaunchReport();
+assert.equal(lo.grid[4][0], 1251);
+assert.deepEqual(lo.grid.slice(8, 11).map(r => r[53]), [1200, 31, 20]);
+assert.deepEqual(lo.grid.slice(20, 23).map(r => r[51]), [0, 1, 0]);
+assert.ok(!lo.backgrounds[0].includes('#28b7a3')); // Friday completion has no green slack bar.
+assert.equal(lo.grid[14][30], 2.4);
+assert.equal(ld.grid[0][20], 'VI 출처');
+assert.deepEqual(ld.grid.slice(1).map(r => r[3]), [1200, 0, 31, 20]);
+assert.deepEqual(ld.grid.slice(1).map(r => r[20]), ['운영 / 2P Completed VI', '운영 / 2P Completed VI',
+  '운영 / Total VI', '백업 1 / 2P Completed VI']);
+assert.equal(ld.grid[2][13], '');
+assert.equal(ld.grid[1][12], 2);
+assert.equal(ld.grid[1][13], 2.4);
+assert.equal(ld.grid[1][21], 0);
+// Plain task tabs can coexist with ARCHIVE_REQUESTS in a manual backup.
+books.set(liveId, book(sheet('REQUESTS', launchRequestFields, [
+  ['Mixed', 'NC_CW', combined, 'DONE', '2026-12-01', '', '2026-12-10'],
+])));
+books.set(newId, book(sheet('ARCHIVE_REQUESTS', [...meta, ...summaryFields], []),
+  sheet('3P_TASKS', threeFields, [valid('Mixed', 'task', 'product')])));
+assert.equal(launch().total.vi, 1);
+books.set(liveId, launchLive);
+books.set(oldId, launchOld);
 const backupRecords = launchRequests.data.splice(0);
 books.set(newId, book(sheet('REQUESTS', launchRequestFields, [])));
 ctx.refreshNodeLaunchReport();
@@ -459,4 +511,4 @@ ld.grid[0][0] = 'Do not overwrite';
 assert.throws(() => ctx.refreshNodeLaunchReport(), /다른 자료/);
 assert.equal(ld.grid[0][0], 'Do not overwrite');
 assert.equal(lockHeld, false);
-console.log('PASS launch cutoff, dedup, actual workers, parallel lead times, timeline, detail refresh and preservation');
+console.log('PASS launch cutoff, dedup, archived REQUESTS, workday slack, daily lead times, timeline and preservation');
